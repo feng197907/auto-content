@@ -653,6 +653,20 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
                 continue
             entities: set[str] = set()
             if column == "ai_news":
+                # 2026-11-29：选题层堵非 AI 新闻。「机关单位带头用二手」这种
+                # 话题靠「发布会」弱相关词混进热榜（relevance_score=3），写出来
+                # 标题必然跟 AI 无关。用 AI 主体词白名单在入池前挡掉——
+                # 检查 title+topic+desc：知乎问答标题常不写 AI，但素材里有。
+                ai_words = getattr(config, "NEWS_PRACTICAL_AI_SUBJECT_WORDS", [])
+                # pin=True 的是固定槽位（GitHub 当日涨星、厂商官方源），
+                # 这些是人工定死的 AI 方向，不参与关键词过滤。
+                if ai_words and not pin:
+                    subject_text = " ".join(
+                        str(candidate.get(k) or "")
+                        for k in ("title", "topic", "desc")
+                    )
+                    if not any(w in subject_text for w in ai_words):
+                        continue
                 entities = topic_entities(candidate)
                 # 去重只针对"同事件"，不针对"同公司"。
                 # 实测踩过两种错：
@@ -1971,6 +1985,12 @@ def structure_issues(
             landing = getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", [])
             if landing and not any(w in probe for w in landing):
                 issues.append("早报标题是纯新闻播报，缺对普通人的落点（信号/影响/账/动作）")
+            # 2026-11-29 用户反馈：账号定位 AI，标题却像招投标/社会新闻。
+            # 落点词不能替代主体词——「普通人投标前该看懂的3个信号」有落点但没 AI，
+            # 读者看不出这是 AI 栏目。命中不到 AI 主体词就打回重写。
+            ai_words = getattr(config, "NEWS_PRACTICAL_AI_SUBJECT_WORDS", [])
+            if ai_words and not any(w in clean_title for w in ai_words):
+                issues.append("早报标题缺 AI 主体词（AI/大模型/具体公司产品名），看着跟 AI 无关")
 
     # 小标题：3 个左右，必须是陈述句
     heads = re.findall(r"<h2>(.*?)</h2>", body)
@@ -2709,13 +2729,16 @@ def _parse_title_candidates(
                 nums = [x for x in nums if x != n]
         if nums and not all(n in material_nums for n in nums):
             continue
-        # 早报换标题同样不许退回纯播报
+        # 早报换标题同样不许退回纯播报，也不许丢掉 AI 主体
         if column == "ai_news" and getattr(config, "NEWS_PRACTICAL_MODE", True):
             probe = line
             for empty_word in getattr(config, "NEWS_PRACTICAL_EMPTY_LANDING", []):
                 probe = probe.replace(empty_word, "")
             landing = getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", [])
             if landing and not any(w in probe for w in landing):
+                continue
+            ai_words = getattr(config, "NEWS_PRACTICAL_AI_SUBJECT_WORDS", [])
+            if ai_words and not any(w in line for w in ai_words):
                 continue
         # 去重：模型爱把同一个标题换两个字再给一遍
         key = re.sub(r"\s|[，。！？、：；]", "", line)
