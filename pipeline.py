@@ -1258,7 +1258,7 @@ def _build_github_column_prompt(item: dict[str, Any]) -> str:
         "6. 不要在文末写「信息来源」「出处」或任何来源标注，排版时会统一去掉。\n\n"
         f"{config.GITHUB_COLUMN_RULE}\n\n"
         "输出格式（严格遵守，否则无法发布）：\n"
-        f"{config.TITLE_RULE}\n"
+        f"{getattr(config, 'GITHUB_COLUMN_TITLE_RULE', config.TITLE_RULE)}\n"
         "2. 正文按专栏四节结构写，总字数 1200-1600 字，每节 300-400 字，靠真实信息写够，不靠形容词灌水；\n"
         "3. 小标题用两个井号加一个空格开头，严格为：## 小标题文字\n"
         "4. 需要强调的句子用**这样**加粗，每节最多一句；\n"
@@ -1399,24 +1399,30 @@ def build_optimize_prompt(
     topic_label = "英文原文标题" if _is_english_material(article) else "话题"
     # 重写优化同样按栏目分流：否则点一次"重写优化"，标题就被改回另一栏的风格。
     # 判据与生成、审核页筛选共用 classify_column。
-    is_sidebiz = classify_column(article) == "ai_sidebiz"
-    is_news = classify_column(article) == "ai_news" and getattr(
-        config, "NEWS_PRACTICAL_MODE", True
-    )
+    column = classify_column(article)
+    is_sidebiz = column == "ai_sidebiz"
+    is_news = column == "ai_news" and getattr(config, "NEWS_PRACTICAL_MODE", True)
+    is_github = column == "github"
     title_rule = (
-        getattr(config, "SIDE_BIZ_TITLE_RULE", config.TITLE_RULE) if is_sidebiz
+        getattr(config, "GITHUB_COLUMN_TITLE_RULE", config.TITLE_RULE) if is_github
+        else getattr(config, "SIDE_BIZ_TITLE_RULE", config.TITLE_RULE) if is_sidebiz
         else getattr(config, "NEWS_PRACTICAL_TITLE_RULE", config.TITLE_RULE) if is_news
         else config.TITLE_RULE
     )
     title_opt_line = (
-        "1. 标题按上面的痛点+好处两段式重拟：前半句点破做副业的卡点，"
-        "后半句给出路（路子/算账/路径/门槛），不许写成劝退结论\n"
-        if is_sidebiz
+        "1. 标题必须带 GitHub 来源锚点（GitHub 上/开源/热榜/项目），"
+        "不许只写仓库名或项目能力\n"
+        if is_github
         else (
-            "1. 标题按早报的算账/实战公式重拟：前半句保留新闻主体，"
-            "后半句必须给普通人的落点（信号/影响/账/动作），不许写成纯播报\n"
-            if is_news
-            else "1. 标题比旧稿更抓人但不夸张，20 字以内\n"
+            "1. 标题按上面的痛点+好处两段式重拟：前半句点破做副业的卡点，"
+            "后半句给出路（路子/算账/路径/门槛），不许写成劝退结论\n"
+            if is_sidebiz
+            else (
+                "1. 标题按早报的算账/实战公式重拟：前半句保留新闻主体，"
+                "后半句必须给普通人的落点（信号/影响/账/动作），不许写成纯播报\n"
+                if is_news
+                else "1. 标题比旧稿更抓人但不夸张，20 字以内\n"
+            )
         )
     )
 
@@ -2624,7 +2630,7 @@ def build_retitle_prompt(article: dict[str, Any]) -> str:
     # 三栏换标题各用各的公式，互不串台：
     #   副业——规模设问/算账/路径门槛（不能用早报那套，否则"劝退结论"会被当反差标题放出来）
     #   早报——信号盘点/算账/动作避坑，标题必须有对普通人的落点，不许纯播报
-    #   GitHub 专栏——沿用通用三公式
+    #   GitHub 专栏——三公式都要带 GitHub 来源锚点，否则读者看不出是开源项目
     column = classify_column(article)
     if column == "ai_sidebiz":
         variants_rule = getattr(
@@ -2633,6 +2639,10 @@ def build_retitle_prompt(article: dict[str, Any]) -> str:
     elif column == "ai_news" and getattr(config, "NEWS_PRACTICAL_MODE", True):
         variants_rule = getattr(
             config, "NEWS_PRACTICAL_TITLE_VARIANTS_RULE", config.TITLE_VARIANTS_RULE
+        )
+    elif column == "github":
+        variants_rule = getattr(
+            config, "GITHUB_COLUMN_TITLE_VARIANTS_RULE", config.TITLE_VARIANTS_RULE
         )
     else:
         variants_rule = config.TITLE_VARIANTS_RULE
@@ -2643,7 +2653,8 @@ def build_retitle_prompt(article: dict[str, Any]) -> str:
         f"原标题：{topic}\n"
         + (
             "原标题是英文。这 3 个候选标题必须是通顺的中文，"
-            "标题里不许留英文单词，也不许写成「英文（中文）」的中英混排。\n"
+            "标题里不许留英文单词，也不许写成「英文（中文）」的中英混排；"
+            "GitHub 这个专名例外——必须保留，不要翻译成「代码托管平台」。\n"
             if _is_english_material(article)
             else ""
         )
@@ -2679,6 +2690,10 @@ def _parse_title_candidates(
 
         # 诱导词：和结构校验同一份黑名单
         if any(w in line for w in ("揭秘", "震惊", "速看", "炸裂", "马上删", "惊呆", "血亏", "封神")):
+            continue
+        # GitHub 精选：标题必须带来源锚点，否则读者看不出是 GitHub 上的项目。
+        # 提示词只是软约束，这里是硬门槛——不带的一律不摆给用户选。
+        if column == "github" and not re.search(r"github", line, re.I):
             continue
         # 长度：太短没信息，太长在分享卡片被截断
         if not (10 <= len(line) <= 24):
