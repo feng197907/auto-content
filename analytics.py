@@ -189,6 +189,53 @@ def source_bucket(source: str) -> str:
     return s or "其他"
 
 
+def publish_time(metrics: dict[str, Any]) -> str:
+    """归一化发布时段为 "HH:MM"，供「早发晚发」对照用。
+
+    metrics 里可能给 time（HH:MM / H:MM）、publish_time，或从 datetime 截出的串。
+    只保留合法钟点；空串表示未采集——复盘统计会把未采集的排除，不当成「0 点发」。
+    """
+    raw = str(
+        metrics.get("time") or metrics.get("publish_time") or ""
+    ).strip()
+    m = re.match(r"^(\d{1,2}):(\d{2})", raw)
+    if not m:
+        return ""
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return f"{hour:02d}:{minute:02d}"
+    return ""
+
+
+def time_bucket(value: str) -> str:
+    """把具体钟点归到档位，样本太散时看不出早晚规律。"""
+    m = re.match(r"^(\d{1,2}):", value or "")
+    if not m:
+        return ""
+    hour = int(m.group(1))
+    if 6 <= hour < 11:
+        return "早间 6-11 点"
+    if 11 <= hour < 14:
+        return "午间 11-14 点"
+    if 14 <= hour < 18:
+        return "下午 14-18 点"
+    if 18 <= hour < 22:
+        return "晚间 18-22 点"
+    if hour >= 22 or hour < 6:
+        return "凌晨 22-6 点"
+    return ""
+
+
+def weekday_of(date_str: str) -> str:
+    """从 YYYY-MM-DD 得到「周一」…；无效日期返回空串。"""
+    try:
+        from datetime import date
+        d = date.fromisoformat((date_str or "")[:10])
+    except ValueError:
+        return ""
+    return ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][d.weekday()]
+
+
 def upsert(
     article: dict[str, Any],
     metrics: dict[str, Any],
@@ -267,6 +314,8 @@ def upsert(
         "interactions": interactions,
         "efficiency": efficiency,
         "date": (metrics.get("date") or "")[:10],
+        # 时段没重填时沿用旧值——只更新阅读数字时不能把已经录过的发布时间冲掉
+        "time": publish_time(metrics) or (old or {}).get("time", ""),
         "note": (metrics.get("note") or "")[:200],
         "updated_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
     }
@@ -340,7 +389,8 @@ def summarize() -> dict[str, Any]:
         return {
             "total": 0, "posts": 0, "excluded": 0, "total_views": 0, "top": [],
             "by_formula": [], "by_source": [], "by_length": [],
-            "by_channel": [], "by_genre": [],
+            "by_channel": [], "by_genre": [], "by_weekday": [], "by_time": [],
+            "time_coverage": 0,
             "insights": [], "metric": "avg_views", "metric_label": "平均阅读",
         }
 
@@ -399,6 +449,26 @@ def summarize() -> dict[str, Any]:
     raw_base = [r for r in raw if r.get("genre") != GENRE_HISTORY]
     by_channel = group_by("channel", raw_base)
     by_genre = group_by("genre", merged)
+
+    # 发布星期 / 时段：用「合并后的篇」统计，一篇只算一次（文章+贴图两条渠道
+    # 是同一篇内容，分开算会把贴图的曝光重复计一遍）。
+    # 只统计录了 date/time 的篇——没采集的不能当「0 点发」混进均值。
+    timed = []
+    for m in base:
+        row = dict(m)
+        row["weekday"] = weekday_of(m.get("date") or "")
+        row["time"] = m.get("time") or ""
+        row["time_bucket"] = time_bucket(row["time"])
+        if row["weekday"] or row["time_bucket"]:
+            timed.append(row)
+    by_weekday = group_by("weekday", [r for r in timed if r["weekday"]])
+    by_time = group_by("time_bucket", [r for r in timed if r["time_bucket"]])
+    # group_by 按 metric 排序；星期要按自然顺序看，时段按早到晚看
+    week_order = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    time_order = ["早间 6-11 点", "午间 11-14 点", "下午 14-18 点", "晚间 18-22 点", "凌晨 22-6 点"]
+    by_weekday.sort(key=lambda g: week_order.index(g["name"]) if g["name"] in week_order else 99)
+    by_time.sort(key=lambda g: time_order.index(g["name"]) if g["name"] in time_order else 99)
+    time_coverage = sum(1 for r in timed if r["time_bucket"])
 
     # 结论：每组至少 3 篇、至少两组可比，且第一名比最后一名高出 20% 才说。
     # 门槛从 2 提到 3：2 篇对 2 篇时差一篇就是 3 倍，写出来像规律其实是噪音。
@@ -490,6 +560,34 @@ def summarize() -> dict[str, Any]:
                 "——同一篇两个渠道都发是白捡的量。"
             )
 
+    # 发布星期对照：至少 3 篇/组、两组可比、差距 20% 以上才说，
+    # 且提醒样本量——一个爆款就能把某天均值拉高，不能当稳定规律。
+    week_valid = [g for g in by_weekday if g["count"] >= 3]
+    if len(week_valid) >= 2:
+        top_w, low_w = week_valid[0], week_valid[-1]
+        if low_w["avg_views"] > 0 and top_w["avg_views"] >= low_w["avg_views"] * 1.2:
+            insights.append(
+                f"发布星期：「{top_w['name']}」（{top_w['count']} 篇）均阅读 {top_w['avg_views']}，"
+                f"高于「{low_w['name']}」（{low_w['count']} 篇）的 {low_w['avg_views']}"
+                "——可把重点内容往前那天挪；注意单条爆款会拉高均值，先看单篇明细确认。"
+            )
+
+    # 发布时段对照：只在录了时段的篇里比，样本不足时给「继续录」提示而非结论
+    time_valid = [g for g in by_time if g["count"] >= 3]
+    if len(time_valid) >= 2:
+        top_t, low_t = time_valid[0], time_valid[-1]
+        if low_t["avg_views"] > 0 and top_t["avg_views"] >= low_t["avg_views"] * 1.2:
+            insights.append(
+                f"发布时段：「{top_t['name']}」（{top_t['count']} 篇）均阅读 {top_t['avg_views']}，"
+                f"高于「{low_t['name']}」（{low_t['count']} 篇）的 {low_t['avg_views']}"
+                "——发布时点可参考这个档位，样本再多几篇会更稳。"
+            )
+    elif time_coverage >= 1:
+        insights.append(
+            f"发布时段只录了 {time_coverage} 篇（要每组至少 3 篇才出结论），"
+            "录数据时把公众号后台的发布时间一并填上，攒够就能验证早发还是晚发好。"
+        )
+
     if not insights:
         insights.append(
             "各组差距还看不出规律（要么样本不足 2 篇，要么差得不多），"
@@ -503,6 +601,8 @@ def summarize() -> dict[str, Any]:
             "title": (m.get("title") or "")[:28],
             "views": m.get("views", 0),
             "date": m.get("date") or "",
+            "time": m.get("time") or "",
+            "weekday": weekday_of(m.get("date") or ""),
             "channel_note": " / ".join(
                 f"{k} {v}" for k, v in (m.get("by_channel") or {}).items()
             ),
@@ -521,6 +621,9 @@ def summarize() -> dict[str, Any]:
         "by_length": by_length,
         "by_channel": by_channel,
         "by_genre": by_genre,
+        "by_weekday": by_weekday,
+        "by_time": by_time,
+        "time_coverage": time_coverage,
         "insights": insights,
         "metric": metric,
         "metric_label": metric_label,

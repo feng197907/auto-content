@@ -1289,6 +1289,14 @@ SERIES_TITLE_RULE = """\
 5. 标题里的数字必须和素材或正文完全一致，拿不准就别在标题里写数字。
 6. 禁止诱导词：揭秘、震惊、速看、炸裂、马上删、惊呆、血亏、封神。"""
 
+# ---- 发布节奏计划（2026-11-30 按复盘数据定档）----
+# 只做提醒不改生成：周五/周六篇均最高放重点，周一/周日低谷轻发养号。
+# 时段是行业通例建议，待 analytics 攒够时段样本再校准。
+USE_PUBLISH_PLAN = os.getenv("USE_PUBLISH_PLAN", "1") == "1"
+# 覆盖默认计划：{"0": {"level":"轻发","time":"12:10","content":"..."}, ...}
+# 键可用数字 weekday（0=周一）或中文「周一」；只写要改的字段即可。
+PUBLISH_WEEK_PLAN: dict = {}
+
 SERIES_EPISODE_STRUCTURE = """【连载结构（必须遵守）】
 这是「{series_title}」系列的第 {episode_no}/{total} 期，本期主题：{episode_topic}（{episode_angle}）。
 

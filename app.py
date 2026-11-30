@@ -26,6 +26,7 @@ from flask import (
 
 import config
 import analytics
+import publish_plan as publish_plan_mod
 import profile as profile_mod
 import content_calendar
 import cover as cover_mod
@@ -246,6 +247,10 @@ def index() -> str:
         analytics_records=analytics.load_records(),
         profile=profile_mod.load(),
         profile_dims=profile_mod.DIMENSIONS,
+        publish_today=publish_plan_mod.today_plan(),
+        publish_week=publish_plan_mod.week_plan(),
+        publish_reminder=publish_plan_mod.reminder(),
+        publish_enabled=getattr(config, "USE_PUBLISH_PLAN", True),
         cal_days=content_calendar.group_by_date(cal_queue),
         cal_upcoming=content_calendar.upcoming(21),
         cal_suggestion=content_calendar.suggestion(),

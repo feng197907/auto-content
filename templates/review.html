@@ -309,6 +309,23 @@
     .pf-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
     .pf-msg { font-size:12px; color:var(--ok); margin-top:8px; min-height:16px; }
 
+    /* ---- 发布节奏计划面板 ---- */
+    .pp-today { background:#f0fdf4; border:1px solid #bbf7d0; border-radius:10px;
+      padding:12px 14px; margin-bottom:12px; }
+    .pp-today .pp-hd { font-size:12px; color:var(--muted); margin-bottom:4px; }
+    .pp-today .pp-main { font-size:15px; font-weight:600; color:#166534; }
+    .pp-today .pp-sub { font-size:12px; color:var(--muted); margin-top:6px; }
+    .pp-grid { display:grid; grid-template-columns:repeat(7,1fr); gap:6px; }
+    .pp-day { border:1px solid var(--line); border-radius:8px; padding:7px 6px; min-width:0; }
+    .pp-day.is-today { border-color:var(--ok); background:#f0fdf4; }
+    .pp-day .pp-w { font-size:12px; font-weight:600; }
+    .pp-day .pp-lv { font-size:11px; color:var(--muted); margin-top:2px; }
+    .pp-day .pp-t { font-size:11px; color:var(--ink); font-variant-numeric:tabular-nums; margin-top:3px; }
+    .pp-day .pp-c { font-size:11px; color:var(--muted); line-height:1.4; margin-top:4px; }
+    .pp-day.lv-gold .pp-lv { color:#b45309; }
+    .pp-day.lv-series .pp-lv { color:#1d4ed8; }
+    @media (max-width:760px) { .pp-grid { grid-template-columns:repeat(2,1fr); } }
+
     /* ---- 内容日历面板 ---- */
     .cal-sug { background:#fffbeb; border:1px solid #fde68a; border-radius:8px;
       padding:8px 10px; font-size:13px; color:#92400e; margin-bottom:10px; }
@@ -350,6 +367,33 @@
     <div class="stat"><div class="label">通过率</div><div class="num">{{ counts.rate }}%</div></div>
     <div class="stat"><div class="label">总稿件</div><div class="num">{{ counts.all }}</div></div>
   </div>
+
+  {% if publish_enabled %}
+  <div class="pp-today">
+    <div class="pp-hd">今日发布计划 · 按复盘数据排的节奏（机器只提醒，发不发你定）</div>
+    <div class="pp-main">{{ publish_reminder }}</div>
+    <div class="pp-sub">每天 1 条头条 + 1 条贴图次条，不再一天堆 3-6 条。时段是行业通例，攒够复盘数据后会校准。</div>
+  </div>
+  <details class="review-panel" id="publishPlanBox">
+    <summary>本周发布节奏 · 黄金日放重点，低谷日养号</summary>
+    <div class="rp-body">
+      <div class="pp-grid">
+        {% for d in publish_week %}
+        {% set lv = 'lv-gold' if d.level == '黄金日' else ('lv-series' if d.level == '连载日' else '') %}
+        <div class="pp-day {{ lv }}{% if d.weekday == publish_today.weekday %} is-today{% endif %}">
+          <div class="pp-w">{{ d.label }}</div>
+          <div class="pp-lv">{{ d.level }}</div>
+          <div class="pp-t">{% if d.time %}{{ d.time }}{% else %}—{% endif %}</div>
+          <div class="pp-c">{{ d.content }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px;">
+        连载日跟随「每周二/周四」配置；要改计划时间/内容，改 config.PUBLISH_WEEK_PLAN 即可，不用动代码。
+      </div>
+    </div>
+  </details>
+  {% endif %}
 
   <details class="review-panel" id="analyticsBox">
     <summary>数据复盘 · 已录 {{ analytics.total }} 篇（{{ analytics.posts }} 条记录 · 合计 {{ analytics.total_views }} 阅读）</summary>
@@ -398,12 +442,31 @@
         <div class="hint" style="font-size:11px;color:var(--muted);margin-top:6px;">历史随笔 {{ analytics.excluded }} 篇不进上面「公式 / 来源 / 篇幅」三组的均值，免得把半年前的阅读量混进现在的标题对比。</div>
         {% endif %}
       </div>
+      {% if analytics.by_weekday %}
+      <div class="rp-group">
+        <h4>按发布星期（哪天发，按篇统计；一篇只算一次）</h4>
+        {% for g in analytics.by_weekday %}
+        <div class="rp-row"><span class="nm">{{ g.name }}</span>
+          <span class="val">均阅读 {{ g.avg_views }} · {{ g.count }} 篇</span></div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if analytics.by_time %}
+      <div class="rp-group">
+        <h4>按发布时段（早发还是晚发好 · 已录 {{ analytics.time_coverage }} 篇）</h4>
+        {% for g in analytics.by_time %}
+        <div class="rp-row"><span class="nm">{{ g.name }}</span>
+          <span class="val">均阅读 {{ g.avg_views }} · {{ g.count }} 篇</span></div>
+        {% endfor %}
+        <div class="hint" style="font-size:11px;color:var(--muted);margin-top:6px;">每组满 3 篇才出结论；录数据时填「发布时间」就能攒样本。</div>
+      </div>
+      {% endif %}
       {% if analytics.top %}
       <div class="rp-group">
         <h4>单篇明细（按总阅读排序，括号里是两个渠道）</h4>
         {% for it in analytics.top %}
         <div class="rp-row"><span class="nm" style="flex:2;">{{ it.title }}</span>
-          <span class="val">{{ it.views }} 阅读{% if it.channel_note %} · {{ it.channel_note }}{% endif %}</span></div>
+          <span class="val">{{ it.views }} 阅读{% if it.date %} · {{ it.weekday }} {{ it.date }}{% if it.time %} {{ it.time }}{% endif %}{% endif %}{% if it.channel_note %} · {{ it.channel_note }}{% endif %}</span></div>
         {% endfor %}
       </div>
       {% endif %}
@@ -803,6 +866,7 @@
         <label>转发<input type="number" id="recShares" min="0" placeholder="分享转发"></label>
         <label>涨粉<input type="number" id="recFollowers" min="0" placeholder="本期新增关注"></label>
         <label>发布日期<input type="date" id="recDate"></label>
+        <label>发布时间<input type="time" id="recTime" placeholder="公众号后台显示的时刻"></label>
         <label>标题公式
           <select id="recFormula">
             <option value="">自动判断</option>
@@ -1350,6 +1414,7 @@ function fillRecord() {
   document.getElementById('recShares').value = existing ? existing.shares : '';
   document.getElementById('recFollowers').value = existing ? existing.followers : '';
   document.getElementById('recDate').value = existing ? (existing.date || '') : '';
+  document.getElementById('recTime').value = existing ? (existing.time || '') : '';
   document.getElementById('recFormula').value = existing ? (existing.formula || '') : '';
   document.getElementById('recNote').value = existing ? (existing.note || '') : '';
   document.getElementById('recDelBtn').style.display = existing ? '' : 'none';
@@ -1370,6 +1435,7 @@ async function saveRecord() {
       shares: parseInt(document.getElementById('recShares').value, 10) || 0,
       followers: parseInt(document.getElementById('recFollowers').value, 10) || 0,
       date: document.getElementById('recDate').value,
+      time: document.getElementById('recTime').value,
       formula: document.getElementById('recFormula').value,
       note: document.getElementById('recNote').value
     });

@@ -60,9 +60,17 @@ def daily(count: int | None = None, demo: bool = False) -> None:
                 print(f"  跳过：{r['error']}")
                 break
 
-    # 2. 推送微信
+    # 2. 推送微信（附上今日发布节奏建议）
     print("[2/2] 推送待审稿到微信")
-    notifier.notify(review_url=config.REVIEW_URL, demo=demo)
+    publish_note = ""
+    if getattr(config, "USE_PUBLISH_PLAN", True):
+        import publish_plan as publish_plan_mod
+        publish_note = publish_plan_mod.push_note()
+        if publish_note:
+            print("  今日发布建议：" + publish_plan_mod.reminder())
+    notifier.notify(
+        review_url=config.REVIEW_URL, demo=demo, publish_note=publish_note
+    )
 
     print("=== 每日任务结束 ===")
 

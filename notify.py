@@ -32,14 +32,19 @@ def get_serverchan_key() -> str:
     return os.getenv("SERVERCHAN_KEY", "")
 
 
-def build_message(queue: list[dict[str, Any]], review_url: str) -> tuple[str, str]:
+def build_message(
+    queue: list[dict[str, Any]], review_url: str, publish_note: str = ""
+) -> tuple[str, str]:
     """根据待审稿构造推送的标题和正文（Markdown 格式）。"""
     pending = [item for item in queue if item.get("status") == "pending"]
     count = len(pending)
 
     title = f"今日 {count} 篇稿件待审核" if count else "今日无新增稿件"
 
-    lines = ["## 待审核稿件", ""]
+    lines: list[str] = []
+    if publish_note:
+        lines.extend([publish_note, "", "---", ""])
+    lines.extend(["## 待审核稿件", ""])
     if not pending:
         lines.append("今天没有新稿件。")
     else:
@@ -87,10 +92,12 @@ def send_serverchan(title: str, content: str, key: str) -> bool:
         return False
 
 
-def notify(review_url: str = "", demo: bool = False) -> bool:
-    """推送当前待审稿到微信，返回是否成功。"""
+def notify(
+    review_url: str = "", demo: bool = False, publish_note: str = ""
+) -> bool:
+    """推送当前待审稿到微信，返回是否成功。publish_note 是可选的发布建议块。"""
     queue = load_queue()
-    title, content = build_message(queue, review_url)
+    title, content = build_message(queue, review_url, publish_note)
 
     if demo:
         print("=== 微信推送内容预览（demo，不真发）===")
