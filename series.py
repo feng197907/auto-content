@@ -274,7 +274,7 @@ def _compose_series_base(item: dict[str, Any]) -> str:
         "5. 文末不要写「信息来源」「原文链接」这类标注。\n\n"
         "输出格式（严格遵守）：\n"
         f"1. 第一行只写标题，12-20 字，痛点+好处两段式，不要加标记：\n"
-        f"{config.SIDE_BIZ_TITLE_RULE}\n"
+        f"{getattr(config, 'SERIES_TITLE_RULE', config.SIDE_BIZ_TITLE_RULE)}\n"
         f"2. {config.SIDE_BIZ_DATA_RULE}\n"
         "3. 小标题用两个井号加空格开头：## 小标题文字（3 个左右，陈述句）\n"
         "4. 需要强调的句子用**加粗**，每节最多一句\n"
@@ -441,6 +441,14 @@ def generate_next(demo: bool = False, force: bool = False) -> dict[str, Any]:
     queue.insert(0, article)
     queue, _ = cleanup_queue(queue)
     save_queue(queue)
+
+    # 5.5 每篇强制配贴图文案（和 pipeline.run 保持一致，见 2026-11-30 复盘）
+    if getattr(config, "AUTO_STICKER_COPY", True):
+        try:
+            import sticker_copy
+            sticker_copy.generate_copy(article)
+        except Exception as exc:  # noqa: BLE001 - 贴图失败不影响成稿
+            print(f"[series] 贴图文案生成失败（不影响成稿）：{exc}", flush=True)
 
     # 6. 标记本期完成（清理临时素材字段，别写进 JSON）
     ep.pop("_material", None)

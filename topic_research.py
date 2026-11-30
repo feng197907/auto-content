@@ -200,6 +200,55 @@ def search_bing(topic: str, limit: int, timeout: int, keywords: list[str]) -> li
     return results[:limit]
 
 
+def search_zhihu(topic: str, limit: int, timeout: int, keywords: list[str]) -> list[dict[str, Any]]:
+    """知乎定向源：在 360 里限定 site:zhihu.com 搜（2026-11-30 新增）。
+
+    为什么加：复盘 29 篇里知乎 8 篇均 135、中位 112，是最稳的来源；
+    连载和话题投稿原本只有 360 主源 + 必应降级，没有知乎。
+    知乎问题页无 cookie 直接 403（见 hot_topics.fetch_zhihu_qa 注释），
+    所以走搜索引擎索引的摘要，来源如实标"知乎"，不冒充高赞回答原文。
+    """
+    results: list[dict[str, Any]] = []
+    if not getattr(config, "TOPIC_USE_ZHIHU", True):
+        return results
+    query = f"site:zhihu.com {topic}"
+    try:
+        response = requests.get(
+            SO_URL,
+            params={"q": query, "pn": "10"},
+            headers=BROWSER_HEADERS,
+            timeout=timeout,
+        )
+        if response.status_code != 200:
+            return results
+    except requests.RequestException as exc:
+        print(f"[topic_research] 知乎定向搜索失败: {exc}")
+        return results
+
+    for block in re.findall(r'<li[^>]*class="res-list"[^>]*>(.*?)</li>', response.text, re.S):
+        h_m = re.search(r"<h3[^>]*>(.*?)</h3>", block, re.S)
+        d_m = re.search(r'<p[^>]*class="res-desc"[^>]*>(.*?)</p>', block, re.S)
+        a_m = re.search(r'<h3[^>]*>.*?<a[^>]*href="([^"]+)"', block, re.S)
+        title = _clean(h_m.group(1), 160) if h_m else ""
+        desc = _clean(d_m.group(1), 400) if d_m else ""
+        url = unescape(a_m.group(1)) if a_m else ""
+        if url and url.startswith("/"):
+            url = "https://www.so.com" + url
+        if "zhihu.com" not in url or not _looks_useful(title, desc):
+            continue
+        score = relevance(title, desc, keywords)
+        if score < 1:
+            continue
+        # 去掉标题尾部的「- 知乎」站点后缀
+        title = re.sub(r"\s*[-–—]\s*知乎\s*$", "", title).strip() or title
+        results.append({
+            "title": title, "desc": desc, "url": url,
+            "source": "知乎", "score": score,
+        })
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results[:limit]
+
+
 def research(topic: str) -> dict[str, Any]:
     """围绕话题联网检索，返回汇总后的素材与明细。
 
@@ -223,8 +272,12 @@ def research(topic: str) -> dict[str, Any]:
     keywords = topic_keywords(topic)
 
     materials: list[dict[str, Any]] = []
-    materials.extend(search_so(topic, limit, timeout, keywords))
-    # 360 不够再补必应（注意必应噪声大，已过相关性过滤）
+    # 2026-11-30：知乎是复盘里最稳的源（8 篇中位 112），和 360 一起当主源，
+    # 各取一半名额，避免全是 360 聚合页；必应仍只做兜底。
+    zhihu_half = max(1, limit // 2)
+    materials.extend(search_zhihu(topic, zhihu_half, timeout, keywords))
+    materials.extend(search_so(topic, limit - len(materials), timeout, keywords))
+    # 360 + 知乎还不够再补必应（注意必应噪声大，已过相关性过滤）
     if len(materials) < limit:
         need = limit - len(materials)
         materials.extend(search_bing(topic, need, timeout, keywords))
@@ -238,8 +291,22 @@ def research(topic: str) -> dict[str, Any]:
             continue
         seen.add(key)
         unique.append(item)
+    # 2026-11-30：先按来源分桶、桶内按相关分排，再按「知乎一条 / 其他一条」
+    # 交错取样。直接全局按 score 排会让知乎条目被 360 的高分挤掉——
+    # 而复盘里知乎恰恰是最稳的源，不能让它陪跑。
     unique.sort(key=lambda x: x.get("score", 0), reverse=True)
-    unique = unique[:limit]
+    zhihu_bucket = [x for x in unique if x.get("source") == "知乎"]
+    other_bucket = [x for x in unique if x.get("source") != "知乎"]
+    mixed: list[dict[str, Any]] = []
+    zi = oi = 0
+    while len(mixed) < limit and (zi < len(zhihu_bucket) or oi < len(other_bucket)):
+        if zi < len(zhihu_bucket):
+            mixed.append(zhihu_bucket[zi])
+            zi += 1
+        if len(mixed) < limit and oi < len(other_bucket):
+            mixed.append(other_bucket[oi])
+            oi += 1
+    unique = mixed
 
     if not unique:
         return {

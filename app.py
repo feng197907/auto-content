@@ -402,6 +402,13 @@ def _topic_worker(topic: str, column: str, demo: bool) -> None:
         queue, _ = cleanup_queue(queue)
         save_queue(queue)
 
+        # 每篇强制配贴图文案（与 pipeline.run / series 一致，2026-11-30 复盘）
+        if getattr(config, "AUTO_STICKER_COPY", True):
+            try:
+                sticker_copy_mod.generate_copy(article)
+            except Exception as exc:  # noqa: BLE001 - 贴图失败不影响成稿
+                print(f"[topic] 贴图文案生成失败（不影响成稿）：{exc}", flush=True)
+
         topic_state["article_id"] = article["id"]
         topic_state["title"] = article["title"]
         topic_state["stage"] = "已完成，稿件已进待审核"

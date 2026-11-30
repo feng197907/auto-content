@@ -2439,6 +2439,30 @@ def expand_article(
     return new_title, new_body
 
 
+def ensure_ending_cta(body: str, column: str) -> str:
+    """成稿结尾补一段具体互动提问（2026-11-30 复盘）。
+
+    复盘 29 篇里 15 篇零互动、总互动率 0.98%——提示词写了互动要求但模型常漏。
+    这里只查正文最后 300 字：已有互动引导就原样保留，没有才按栏目补一段，
+    且问的是读者答得上的具体问题（哪个场景/先看哪笔账），不是"欢迎留言"。
+    code 层补，100% 落地，不赌模型听不听话。
+    """
+    if not getattr(config, "USE_ENDING_CTA", True):
+        return body
+    text = (body or "").strip()
+    if not text:
+        return body
+    tail = re.sub(r"<[^>]+>", " ", text[-300:])
+    if any(m in tail for m in getattr(config, "ENDING_CTA_MARKERS", ())):
+        return body
+    cta = getattr(config, "ENDING_CTA_BY_COLUMN", {}).get(
+        column, getattr(config, "ENDING_CTA_DEFAULT", "")
+    )
+    if not cta:
+        return body
+    return text + f"<p><strong>最后问一句：</strong>{cta}</p>"
+
+
 def make_article(
     topic_item: dict[str, Any],
     demo: bool,
@@ -2523,6 +2547,9 @@ def make_article(
                         continue
                     title, body = expanded
                     body = strip_unsafe_config(body, desc)
+
+    # 结尾互动钩子：代码层兜底，模型漏写也补上（2026-11-30 复盘）
+    body = ensure_ending_cta(body, column)
 
     return {
         "id": uuid.uuid4().hex[:12],
@@ -2616,6 +2643,8 @@ def optimize_article(
         if expanded:
             new_title, new_body = expanded
     new_body = strip_unsafe_config(new_body, desc)
+    # 重写后同样补齐结尾互动钩子（和初稿一致，2026-11-30 复盘）
+    new_body = ensure_ending_cta(new_body, classify_column(article))
 
     article["title"] = new_title
     article["body"] = new_body
@@ -2748,6 +2777,19 @@ def _parse_title_candidates(
         out.append(line)
         if len(out) >= 3:
             break
+    # 2026-11-30 复盘：反差反常识标题 4 篇均 26 阅读，远低于利益直给 75、
+    # 具体信息点 71。把反差候选降到末位，用户仍可选，但默认排在后面；
+    # 若其余候选不足 3 个，反差候选自然补位，不会让换标题开天窗。
+    if getattr(config, "SUPPRESS_CONTRAST_TITLE", True):
+        def _is_contrast(title: str) -> bool:
+            return any(
+                re.search(p, title) for p in (
+                    r"不是.{0,14}(?:才|而是)", r"看似.{0,14}(?:但|却)",
+                    r"别[再把]", r"却(?!是)", r"当你以为", r"反而", r"其实",
+                    r"真相", r"误区", r"错了", r"未必", r"并不是", r"并非",
+                )
+            )
+        out.sort(key=_is_contrast)
     return out
 
 
@@ -2922,6 +2964,15 @@ def run(
         article = make_article(item, demo)
         created.append(article)
         queue.insert(0, article)
+        # 2026-11-30：每篇强制配贴图文案——复盘显示同篇贴图比文章多拿 215% 曝光，
+        # 不能靠用户审核页手动点「生成贴图文案」，漏点就少一半流量。
+        # 失败只记日志，不挡主流程；已有文案不覆盖（generate_copy 内部 force=False）。
+        if getattr(config, "AUTO_STICKER_COPY", True):
+            try:
+                import sticker_copy
+                sticker_copy.generate_copy(article)
+            except Exception as exc:  # noqa: BLE001 - 贴图文案生成失败不影响成稿
+                print(f"  贴图文案自动生成失败（不影响成稿）：{exc}", flush=True)
         report(idx, f"已写完第 {idx}/{count} 篇")
 
     # 生成完顺带清理过期稿件（新稿件时间为 now，不会被误删）

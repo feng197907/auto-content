@@ -1465,14 +1465,27 @@ def _diversify_by_source(scored: list[dict[str, Any]], limit: int) -> list[dict[
             key = "公众号搜索"
         buckets.setdefault(key, []).append(item)
 
+    # 2026-11-30 复盘：公众号系/副业词库/开源中国表现明显弱于知乎与热榜，
+    # 排序键最前面加一档「是否弱源」——弱源永远排到所有强源后面。
+    # 注意排序键是降序，强源给 1、弱源给 0。
+    weak_names = set(getattr(config, "WEAK_SOURCE_NAMES", []) or [])
+
+    def _weak(name: str) -> int:
+        return 0 if name in weak_names or name.startswith("公众号") else 1
+
     order = sorted(
         buckets,
         key=lambda name: (
+            _weak(name),
             buckets[name][0].get("score", 0),
             buckets[name][0].get("hot", 0),
         ),
         reverse=True,
     )
+
+    # 弱源每日最多 WEAK_SOURCE_MAX_PER_DAY 条，避免知乎/热榜不足时被弱源占满。
+    weak_cap = max(0, int(getattr(config, "WEAK_SOURCE_MAX_PER_DAY", 1)))
+    weak_used = 0
 
     result: list[dict[str, Any]] = []
     round_index = 0
@@ -1480,11 +1493,16 @@ def _diversify_by_source(scored: list[dict[str, Any]], limit: int) -> list[dict[
         added = False
         for name in order:
             bucket = buckets[name]
-            if round_index < len(bucket):
-                result.append(bucket[round_index])
-                added = True
-                if len(result) >= limit:
-                    break
+            if round_index >= len(bucket):
+                continue
+            if not _weak(name):
+                if weak_used >= weak_cap:
+                    continue
+                weak_used += 1
+            result.append(bucket[round_index])
+            added = True
+            if len(result) >= limit:
+                break
         if not added:
             break
         round_index += 1
