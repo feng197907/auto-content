@@ -504,19 +504,22 @@ def _series_plan_worker(theme: str, total: int) -> None:
         generate_lock.release()
 
 
-def _series_next_worker() -> None:
-    """后台线程：生成系列下一期。"""
+def _series_next_worker(episode_no: int | None = None) -> None:
+    """后台线程：生成系列下一期，或手动提前写指定期号。"""
     try:
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
+    label = f"第 {episode_no} 期" if episode_no else "下一期"
     series_state.update({
-        "running": True, "action": "next", "error": "", "stage": "正在搜素材写稿",
+        "running": True, "action": "next", "error": "", "stage": f"正在搜素材写{label}",
         "episode_no": 0,
     })
     try:
-        # 手动点「写下一期」不受周二/周四自动发布日限制
-        r = series_mod.generate_next(demo=not bool(config.AI_API_KEY), force=True)
+        # 手动点「写下一期 / 写这期」不受周二/周四自动发布日限制
+        r = series_mod.generate_episode(
+            episode_no=episode_no, demo=not bool(config.AI_API_KEY), force=True
+        )
         if r["ok"]:
             series_state["episode_no"] = r["episode_no"]
             series_state["stage"] = f"第 {r['episode_no']} 期已成稿，已进待审核"
@@ -554,13 +557,26 @@ def series_plan() -> Any:
 
 @app.route("/series/next", methods=["POST"])
 def series_next() -> Any:
-    """生成系列下一期：搜素材+成稿+入队。异步。"""
+    """生成系列下一期：搜素材+成稿+入队。异步。
+    可选 body {"no": N}：手动提前写系列内第 N 期（不受顺序与发布日限制）。
+    """
     if not getattr(config, "USE_SERIES", True):
         return jsonify({"ok": False, "error": "系列功能已关闭"}), 400
+    data = request.get_json(silent=True) or {}
+    episode_no = data.get("no")
+    if episode_no is not None:
+        try:
+            episode_no = int(episode_no)
+            if episode_no < 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "期号不对"}), 400
     if not generate_lock.acquire(blocking=False):
         return jsonify({"ok": False, "error": "正在生成中，请稍候"}), 409
-    threading.Thread(target=_series_next_worker, daemon=True).start()
-    return jsonify({"ok": True, "started": True})
+    threading.Thread(
+        target=_series_next_worker, args=(episode_no,), daemon=True
+    ).start()
+    return jsonify({"ok": True, "started": True, "no": episode_no})
 
 
 @app.route("/series/status")

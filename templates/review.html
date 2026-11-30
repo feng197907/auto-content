@@ -94,6 +94,13 @@
     .series-status .err { color:var(--danger); }
     .ep-edit { font-size:12px; color:var(--primary); cursor:pointer; background:none;
              border:none; padding:0 4px; min-height:auto; }
+    .ep-acts { display:inline-flex; gap:10px; align-items:center; margin-top:3px; }
+    .ep-write { font-size:12px; color:#fff; cursor:pointer; background:var(--primary);
+             border:1px solid var(--primary); border-radius:6px; padding:3px 9px;
+             min-height:auto; line-height:1.4; }
+    .ep-rewrite { font-size:12px; color:var(--primary); cursor:pointer; background:none;
+             border:1px solid var(--primary); border-radius:6px; padding:3px 9px;
+             min-height:auto; line-height:1.4; }
 
     button { padding:9px 14px; border:1px solid var(--line); border-radius:8px;
              background:#fff; cursor:pointer; font-size:14px; min-height:42px;
@@ -637,9 +644,15 @@
             <span class="ep-angle"> · {{ ep.angle }}</span>
             {% if ep.hook %}<div class="ep-hook">↳ {{ ep.hook }}</div>{% endif %}
             {% if ep.status == 'done' and ep.title %}
-              <div><a class="ep-link" href="/?status=all" title="成稿标题：{{ ep.title }}">✓ 已成稿：{{ ep.title }}</a></div>
+              <div class="ep-acts">
+                <a class="ep-link" href="/?status=all" title="成稿标题：{{ ep.title }}">✓ 已成稿：{{ ep.title }}</a>
+                {% if ep.article_id %}<button class="ep-rewrite" onclick="rewriteEpisode('{{ ep.article_id }}', {{ ep.no }})">重写这期</button>{% endif %}
+              </div>
             {% elif ep.status == 'pending' %}
-              <button class="ep-edit" onclick="editEpisode({{ ep.no }})">改这期</button>
+              <div class="ep-acts">
+                <button class="ep-write" onclick="writeEpisode({{ ep.no }})">写这期</button>
+                <button class="ep-edit" onclick="editEpisode({{ ep.no }})">改大纲</button>
+              </div>
             {% endif %}
           </span>
         </li>
@@ -1197,6 +1210,39 @@ async function genSeriesNext() {
   } catch (e) {
     btn.disabled = false; btn.textContent = '写下一期';
     showSeriesStatus('<span class="err">✗ 提交失败：' + e + '</span>');
+  }
+}
+// 手动提前写系列内任意一期：不受"下一期"顺序与发布日限制，按该期大纲成稿。
+async function writeEpisode(no) {
+  if (seriesPolling) { toast('已有系列操作在进行中'); return; }
+  if (!confirm('提前写第 ' + no + ' 期？将按这一期的大纲联网搜素材成稿，进待审核队列。')) return;
+  showSeriesStatus('⏳ 正在写第 ' + no + ' 期…');
+  try {
+    const r = await api('/series/next', {no: no});
+    if (r.ok && r.started) {
+      seriesPolling = true;
+      setTimeout(pollSeries, 1500);
+    } else {
+      showSeriesStatus('<span class="err">✗ ' + (r.error || '提交失败') + '</span>');
+    }
+  } catch (e) {
+    showSeriesStatus('<span class="err">✗ 提交失败：' + e + '</span>');
+  }
+}
+// 连载稿重写：走通用 AI 优化，后端会按大纲补回前情回顾/下期预告，连载结构不丢。
+async function rewriteEpisode(id, no) {
+  if (!confirm('AI 重写第 ' + no + ' 期？前情回顾和下期预告会自动保留，正文按原素材重写。')) return;
+  toast('AI 正在重写第 ' + no + ' 期…');
+  try {
+    const r = await api('/optimize', {id: id});
+    if (r.ok) {
+      toast('第 ' + no + ' 期已重写，连载结构已保留');
+      setTimeout(function () { location.reload(); }, 900);
+    } else {
+      toast(r.error || '重写失败，原稿未改动');
+    }
+  } catch (e) {
+    toast('重写失败：' + e + '（原稿未改动）');
   }
 }
 async function archiveSeries() {

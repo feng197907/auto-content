@@ -2666,6 +2666,14 @@ def optimize_article(
     new_body = strip_unsafe_config(new_body, desc)
     # 重写后同样补齐结尾互动钩子（和初稿一致，2026-11-30 复盘）
     new_body = ensure_ending_cta(new_body, classify_column(article))
+    # 连载稿重写后会丢前情回顾/下期预告（改写提示词按副业栏写，不带连载结构），
+    # 这里按大纲重新拼回去，保证 AI 改写不破坏连载感（2026-11-30）
+    if article.get("series_id"):
+        try:
+            import series as series_mod
+            new_body = series_mod.rebuild_series_body(new_body, article)
+        except Exception as exc:  # noqa: BLE001 - 连载结构失败不影响重写本身
+            print(f"  连载结构重建失败（保留重写正文）：{exc}")
 
     article["title"] = new_title
     article["body"] = new_body

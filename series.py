@@ -354,11 +354,17 @@ def _wrap_episode_body(
     return intro + body + outro
 
 
-def generate_next(demo: bool = False, force: bool = False) -> dict[str, Any]:
-    """生成当前系列的下一期，入审核队列并标记完成。
+def generate_episode(
+    episode_no: int | None = None, demo: bool = False, force: bool = False
+) -> dict[str, Any]:
+    """生成系列内某一期（或下一期），入审核队列并标记完成。
 
-    force=False（每日自动任务）：只在 {每周二、周四} 产出，其他日直接跳过；
-    force=True（审核页手动点「写下一期」）：随时可写，不受发布日限制。
+    episode_no=None：取第一个 pending 期（原「写下一期」逻辑）；
+    episode_no=具体期号：手动提前写系列内任意一期，不受先后顺序限制。
+    两者都按大纲的 topic/angle/hook 写，前情回顾/下期预告由代码按该期号拼接。
+
+    force=False（每日自动任务）：只在发布日产出，其他日跳过；
+    force=True（审核页手动）：随时可写，不受发布日限制。
 
     返回 {"ok": bool, "article": dict|None, "error": str, "episode_no": int,
           "skipped": bool}
@@ -380,13 +386,31 @@ def generate_next(demo: bool = False, force: bool = False) -> dict[str, Any]:
     if not series or not series.get("episodes"):
         return {"ok": False, "article": None, "error": "还没有系列，请先创建", "episode_no": 0}
 
-    ep = next((e for e in series["episodes"] if e.get("status") == "pending"), None)
-    if not ep:
-        return {
-            "ok": False, "article": None,
-            "error": "系列已全部写完，可以归档后创建新系列",
-            "episode_no": len(series["episodes"]),
-        }
+    if episode_no is None:
+        ep = next((e for e in series["episodes"] if e.get("status") == "pending"), None)
+        if not ep:
+            return {
+                "ok": False, "article": None,
+                "error": "系列已全部写完，可以归档后创建新系列",
+                "episode_no": len(series["episodes"]),
+            }
+    else:
+        ep = next(
+            (e for e in series["episodes"] if int(e.get("no", 0)) == int(episode_no)),
+            None,
+        )
+        if not ep:
+            return {
+                "ok": False, "article": None,
+                "error": f"找不到第 {episode_no} 期",
+                "episode_no": int(episode_no),
+            }
+        if ep.get("status") == "done":
+            return {
+                "ok": False, "article": None,
+                "error": f"第 {episode_no} 期已成稿；要改稿请在审核页点该篇的「AI优化·重写本篇」",
+                "episode_no": int(episode_no),
+            }
 
     no = int(ep.get("no", 1))
 
@@ -463,6 +487,59 @@ def generate_next(demo: bool = False, force: bool = False) -> dict[str, Any]:
     return {"ok": True, "article": article, "error": "", "episode_no": no}
 
 
+def generate_next(demo: bool = False, force: bool = False) -> dict[str, Any]:
+    """兼容入口：按大纲顺序写下一个 pending 期（每日任务/旧「写下一期」按钮用）。"""
+    return generate_episode(episode_no=None, demo=demo, force=force)
+
+
+def _strip_episode_wrapper(body: str) -> str:
+    """剥掉正文里可能自带的「前情回顾 / 下期预告」，避免重写后出现两段。"""
+    import re
+
+    body = (body or "").strip()
+    body = re.sub(
+        r"(?is)^<p[^>]*>\s*<strong>\s*这是「.*?</p>\s*", "", body
+    ).strip()
+    body = re.sub(
+        r"(?is)<p[^>]*>\s*<strong>\s*下期预告\s*(?:：|:)?\s*(?:</strong>)?.*?</p>\s*$",
+        "", body,
+    ).strip()
+    return body
+
+
+def rebuild_series_body(body: str, article: dict[str, Any]) -> str:
+    """连载稿被 AI 改写后，重新用代码拼上「前情回顾 + 下期预告」。
+
+    为什么需要（2026-11-30）：连载稿的这两段是代码拼的，改写提示词按副业栏
+    重写正文，模型不写连载结构，覆盖后读者就看不到"第几期/下期聊什么"了。
+    这里剥掉模型可能自带的旧段，再按大纲重建，保证改写不破坏连载感。
+    plan 找不到对应系列（已归档等）时降级用 article 里存的字段，绝不抛异常。
+    """
+    series_id = article.get("series_id", "")
+    no = int(article.get("series_no", 0) or 0)
+    plan = load_plan()
+    series = None
+    if series_id and plan.get("current", {}).get("id") == series_id:
+        series = plan.get("current")
+    if series is None and series_id:
+        series = next(
+            (s for s in plan.get("history", []) if s.get("id") == series_id), None
+        )
+
+    if series is None or not series.get("episodes"):
+        # 降级：没有大纲数据，至少把旧的前情/预告剥掉，不硬拼错误期数
+        return _strip_episode_wrapper(body)
+
+    ep = next(
+        (e for e in series["episodes"] if int(e.get("no", 0)) == no), None
+    )
+    if ep is None:
+        return _strip_episode_wrapper(body)
+
+    clean = _strip_episode_wrapper(body)
+    return _wrap_episode_body(clean, series, ep)
+
+
 def progress() -> dict[str, Any]:
     """给审核页展示的进度摘要。"""
     plan = load_plan()
@@ -518,7 +595,15 @@ if __name__ == "__main__":
             for e in r["series"]["episodes"]:
                 print(f"  第{e['no']}期 {e['topic']}｜{e['angle']}")
     elif action == "next":
-        r = generate_next(demo="--demo" in sys.argv)
+        # 可带期号：python series.py next 5 提前写第 5 期
+        target = None
+        for arg in sys.argv[2:]:
+            if arg.isdigit():
+                target = int(arg)
+                break
+        r = generate_episode(
+            episode_no=target, demo="--demo" in sys.argv, force=target is not None
+        )
         print("生成结果:", "成功" if r["ok"] else r["error"])
         if r["ok"]:
             print("  标题:", r["article"].get("title"))
