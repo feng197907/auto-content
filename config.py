@@ -872,6 +872,10 @@ SUPPRESS_CONTRAST_TITLE = os.getenv("SUPPRESS_CONTRAST_TITLE", "1") == "1"
 NEWS_DOMESTIC_FIRST = os.getenv("NEWS_DOMESTIC_FIRST", "1") == "1"
 OVERSEAS_NEWS_MAX = max(0, int(os.getenv("OVERSEAS_NEWS_MAX", "1")))
 
+# 2026-11-30 跨批次去重：抓早报选题时也比对队列里已写过的稿（按原始素材标题），
+# 防止同一条新闻连进几天、单日多篇。关掉则退回只做"本次抓取内"去重。
+NEWS_CROSS_BATCH_DEDUP = os.getenv("NEWS_CROSS_BATCH_DEDUP", "1") == "1"
+
 # 这些 source 名字算"国内源"（补位时优先占名额）。
 # 公众号搜索单独归并——它的 source 是"公众号·某某号"，一个号一个名字。
 DOMESTIC_SOURCE_NAMES = [

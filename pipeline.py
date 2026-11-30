@@ -597,6 +597,28 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
     # 只记录 ai_news 条目（见 config.TOPIC_ENTITY_ALIASES）。
     entity_owner: dict[str, int] = {}
 
+    # 2026-11-30 跨批次去重基准：seen/entity_owner 只在"本次抓取"内有效，
+    # 之前从没和队列里已有的稿比对——实测同一条素材连进 3 天（GPT-6 蛋白设计）、
+    # 单日 2 篇（Google Antigravity），自己跟自己抢流量。
+    # 队列稿的 topic 存的是原始素材标题，候选的 title/topic 也是原始标题，
+    # 归一化后可直接比对；长度 >=8 才比，避免「OpenAI」这种泛标题误杀不同事件。
+    def _norm_dedup(text: str) -> str:
+        return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", str(text or "").lower())
+
+    try:
+        _queued = load_queue()
+    except Exception:  # noqa: BLE001 - 读队列失败不该挡住出稿
+        _queued = []
+    queue_topics: set[str] = set()
+    for _a in _queued:
+        _u = str(_a.get("url") or "").strip().rstrip("/")
+        if _u:
+            seen.add(_u)
+        for _f in ("topic", "title"):
+            _n = _norm_dedup(_a.get(_f))
+            if len(_n) >= 8:
+                queue_topics.add(_n)
+
     def _replace_foreign_same_event(
         candidate: dict[str, Any], entities: set[str]
     ) -> bool:
@@ -693,6 +715,16 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
                 continue
             if skip_sidebiz and is_biz:
                 continue
+            # 跨批次查重：早报候选的原始素材标题若已在队列里出现过，直接跳过。
+            # 用 topic 优先（候选抓取时标题=原始标题，成稿后 topic 仍存原始标题），
+            # 这样同一条英文素材换了中文标题也不会再进（GPT-6 蛋白设计连进 3 天）。
+            # 兜底词库/FALLBACK 这类无来源的短标题不参与（长度不足 8）。
+            if column == "ai_news" and getattr(config, "NEWS_CROSS_BATCH_DEDUP", True):
+                probe = _norm_dedup(
+                    candidate.get("topic") or candidate.get("title") or ""
+                )
+                if len(probe) >= 8 and probe in queue_topics:
+                    continue
             key = (candidate.get("url") or candidate.get("title") or "").strip()
             if not key or key in seen:
                 continue
@@ -1996,6 +2028,14 @@ def structure_issues(
             issues.append(f"标题 {len(clean_title)} 字，超过 22 字会被截断")
         if any(w in clean_title for w in ("揭秘", "震惊", "速看", "炸裂", "马上删", "惊呆")):
             issues.append("标题带了诱导词")
+        # 纯英文标题拦截（2026-11-30）：GitHub 当日涨星等固定槽位，提示词层
+        # 对仓库名放宽了"保留英文原样"，模型就把整条标题抄成英文（如
+        # "Google Antigravity ACP"），中文读者打开率会掉。这里代码层兜底：
+        # 标题若几乎没有中文（<2 字）就算不合格，打回重写成中文+落点。
+        # 只认中文字符数，不认"含不含英文"——带仓库名的中文标题（如
+        # "GitHub 这款工具能帮你省钱"）有大量中文，不受影响。
+        if _cjk_count(clean_title) < 2:
+            issues.append("标题是纯英文，读者看不懂也打不开，必须改成通顺中文（产品名可保留英文）")
         # 早报栏：拦"纯新闻播报"标题。用户 2026-11-25 明确要求停发这类稿——
         # 大号已经写烂，小号跟发没有机会；同一条新闻必须换成对普通人的落点。
         # 先把"影响几何"这类空话删掉再判，避免里面的"影响"二字冒充落点。
@@ -2568,6 +2608,24 @@ def make_article(
                         continue
                     title, body = expanded
                     body = strip_unsafe_config(body, desc)
+
+    # 纯英文标题最终兜底（2026-11-30）：AI 失败降级 / 重试仍给英文时，
+    # structure_issues 的打回未必兜得住，这里在入队前强制查一次。
+    # 有中文的原始素材标题就用它，否则套一个中文说明壳，绝不纯英文进队列。
+    def _plain(text: str) -> str:
+        return re.sub(r"<[^>]+>", "", str(text or "")).strip()
+
+    if _cjk_count(_plain(title)) < 2:
+        raw_topic = _plain(topic_item.get("title") or topic)
+        if _cjk_count(raw_topic) >= 2:
+            title = raw_topic[:22]
+        else:
+            core = _plain(title)[:14]
+            # 按栏目套壳：GitHub 专栏强调开源项目，早报强调对读者的落点
+            if column == "github":
+                title = f"GitHub 热门项目 {core}，能帮你做什么"[:22]
+            else:
+                title = f"AI 圈新动向 {core}，对你意味着什么"[:22]
 
     # 结尾互动钩子：代码层兜底，模型漏写也补上（2026-11-30 复盘）
     body = ensure_ending_cta(body, column)
