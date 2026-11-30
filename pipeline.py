@@ -567,7 +567,7 @@ def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
 
     GitHub 专栏按"距上次满 3 天"到期才出；早报/副业按配置每天固定量。
     """
-    return {
+    quotas = {
         "github": (
             min(getattr(config, "DAILY_GITHUB_COLUMN", 1), 1)
             if github_column_due(now)
@@ -576,6 +576,12 @@ def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
         "ai_news": getattr(config, "DAILY_NEWS_COUNT", 5),
         "ai_sidebiz": getattr(config, "DAILY_SIDE_BIZ_COUNT", 2),
     }
+    # 可选：让生成条数也跟发布计划走（默认关，保留每天 5 条备稿）
+    try:
+        import publish_plan
+        return publish_plan.quota_adjust(quotas)
+    except Exception:
+        return quotas
 
 
 def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
@@ -1281,6 +1287,20 @@ def _build_github_column_prompt(item: dict[str, Any]) -> str:
     )
 
 
+def _publish_plan_block(item: dict[str, Any] | None = None) -> str:
+    """今日发布定位的写法提示（2026-11-30）。
+
+    单独包一层是为了：GitHub 专栏分支提前 return 不走这里；连载稿传
+    prompt_override 也不经过 build_prompt，都不被"轻发/养号"规则误伤。
+    """
+    try:
+        import publish_plan
+        rule = publish_plan.writing_rule()
+    except Exception:
+        return ""
+    return (rule + "\n\n") if rule else ""
+
+
 def build_prompt(item: dict[str, Any]) -> str:
     """基于真实素材拼提示词，并要求 AI 不得编造事实。
 
@@ -1348,6 +1368,7 @@ def build_prompt(item: dict[str, Any]) -> str:
         f"{_translation_block(item)}\n"
         f"{_sidebiz_block(item)}"
         f"{_news_practical_block(item)}"
+        f"{_publish_plan_block()}"
         "真实性硬要求（必须遵守，违反即作废）：\n"
         "1. 只能使用上面提供的真实素材，不得编造任何具体数字、人名、机构名、"
         "时间、地点或事件细节\n"

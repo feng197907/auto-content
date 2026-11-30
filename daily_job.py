@@ -68,6 +68,9 @@ def daily(count: int | None = None, demo: bool = False) -> None:
         publish_note = publish_plan_mod.push_note()
         if publish_note:
             print("  今日发布建议：" + publish_plan_mod.reminder())
+        writing = publish_plan_mod.writing_summary()
+        if writing:
+            print("  生成写法：" + writing)
     notifier.notify(
         review_url=config.REVIEW_URL, demo=demo, publish_note=publish_note
     )

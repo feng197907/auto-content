@@ -1297,6 +1297,47 @@ USE_PUBLISH_PLAN = os.getenv("USE_PUBLISH_PLAN", "1") == "1"
 # 键可用数字 weekday（0=周一）或中文「周一」；只写要改的字段即可。
 PUBLISH_WEEK_PLAN: dict = {}
 
+# 生成端是否按发布计划分化写法（2026-11-30）：同样一条素材，黄金日写深、
+# 轻发日写精炼、养号日写成贴图母稿。只改提示词，不改栏目分类/配额/校验链路。
+USE_PLAN_AWARE_WRITING = os.getenv("USE_PLAN_AWARE_WRITING", "1") == "1"
+PUBLISH_LEVEL_WRITING = {
+    "黄金日": {
+        "summary": "深度写透，给可核对的数字与判断标准",
+        "depth": "写深写透：机制、算账、操作路径三层都讲到，给读者能拿走的判断标准",
+        "length": "在规定字数范围内取上限，靠信息量写满，不靠形容词灌水",
+        "focus": "只抓本周最强、最有冲突点的事实，不写泛泛的背景铺垫",
+        "cta": "结尾引导读者把这条结论用到自己的判断上",
+    },
+    "连载日": {
+        "summary": "副业连载是主角，本条只做配套资讯",
+        "depth": "写成连载的背景补充：这件事对做副业的人意味着什么，不抢连载主角",
+        "length": "字数取中位，点到即止",
+        "focus": "落在「普通人能不能跟进、门槛在哪」，给连载引流但不重复连载内容",
+        "cta": "结尾提示关注连载更新",
+    },
+    "轻发": {
+        "summary": "单点讲透，手机两屏读完",
+        "depth": "只回答一个核心问题，不铺开多个角度",
+        "length": "在规定字数范围内取下限，句子短、段落短",
+        "focus": "前半句保留新闻主体，后半句给一个今天就能用的判断或动作",
+        "cta": "结尾一句具体提问，别写「你怎么看」",
+    },
+    "养号": {
+        "summary": "只发贴图，文章写成贴图金句母稿",
+        "depth": "每节一个能单独摘出来当金句的判断，方便拆成贴图卡片",
+        "length": "在规定字数范围内取下限，少铺陈、多短句",
+        "focus": "突出一个能被记住的数字或结论，标题本身就能当贴图文案",
+        "cta": "结尾留一句互动提问，为明天重启做铺垫",
+    },
+}
+
+# 生成条数是否也跟计划走（默认关：保留每天 5 条备稿，避免队列断供）。
+# 打开后：轻发日只产 1 条、养号日不产文章、周六强制出 GitHub 专栏。
+PLAN_AWARE_QUOTAS = os.getenv("PLAN_AWARE_QUOTAS", "0") == "1"
+PLAN_LIGHT_NEWS_COUNT = int(os.getenv("PLAN_LIGHT_NEWS_COUNT", "1"))
+PLAN_REST_NEWS_COUNT = int(os.getenv("PLAN_REST_NEWS_COUNT", "0"))
+PLAN_FORCE_GITHUB_WEEKDAYS = os.getenv("PLAN_FORCE_GITHUB_WEEKDAYS", "5")
+
 SERIES_EPISODE_STRUCTURE = """【连载结构（必须遵守）】
 这是「{series_title}」系列的第 {episode_no}/{total} 期，本期主题：{episode_topic}（{episode_angle}）。
 

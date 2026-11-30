@@ -372,6 +372,7 @@
   <div class="pp-today">
     <div class="pp-hd">今日发布计划 · 按复盘数据排的节奏（机器只提醒，发不发你定）</div>
     <div class="pp-main">{{ publish_reminder }}</div>
+    {% if publish_writing %}<div class="pp-sub" style="color:#166534;">生成写法：{{ publish_writing }}</div>{% endif %}
     <div class="pp-sub">每天 1 条头条 + 1 条贴图次条，不再一天堆 3-6 条。时段是行业通例，攒够复盘数据后会校准。</div>
   </div>
   <details class="review-panel" id="publishPlanBox">

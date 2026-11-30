@@ -108,3 +108,60 @@ def push_note(today: date | None = None) -> str:
         lines.append(f"理由：{p['note']}")
     lines.append("每天 1 条头条 + 1 条贴图次条，别一天堆 3-6 条（会互相分流）。")
     return "\n".join(lines)
+
+
+def writing_summary(today: date | None = None) -> str:
+    """今日写法一句话，给审核页展示。"""
+    if not getattr(config, "USE_PLAN_AWARE_WRITING", True):
+        return ""
+    p = today_plan(today)
+    spec = (getattr(config, "PUBLISH_LEVEL_WRITING", {}) or {}).get(p["level"], {})
+    return spec.get("summary", "")
+
+
+def writing_rule(today: date | None = None) -> str:
+    """按今日发布定位生成"写法提示"块，注入 build_prompt。
+
+    只调写法不调事实：真实性硬要求、字数范围、结构模板都不动，
+    这里是告诉模型"同样一条素材，今天该写深还是写浅、落在哪个点"。
+    """
+    if not getattr(config, "USE_PLAN_AWARE_WRITING", True):
+        return ""
+    p = today_plan(today)
+    spec = (getattr(config, "PUBLISH_LEVEL_WRITING", {}) or {}).get(p["level"])
+    if not spec:
+        return ""
+    return (
+        f"【今日发布定位：{p['label']} · {p['level']}】{p['content']}\n"
+        f"写作按这个定位来（事实仍只能取自上面的真实素材，不许编造）：\n"
+        f"· 深度：{spec.get('depth', '')}\n"
+        f"· 篇幅：{spec.get('length', '')}\n"
+        f"· 落点：{spec.get('focus', '')}\n"
+        f"· 结尾：{spec.get('cta', '')}"
+    )
+
+
+def quota_adjust(
+    quotas: dict[str, int], today: date | None = None
+) -> dict[str, int]:
+    """可选的产量调整，默认关（PLAN_AWARE_QUOTAS）。
+
+    返回新 dict，不改入参。只调条数/专栏到期，不碰生成与校验链路。
+    """
+    if not getattr(config, "PLAN_AWARE_QUOTAS", False):
+        return dict(quotas)
+    p = today_plan(today)
+    out = dict(quotas)
+    if p["level"] == "养号":
+        out["ai_news"] = int(getattr(config, "PLAN_REST_NEWS_COUNT", 0))
+        out["ai_sidebiz"] = 0
+    elif p["level"] == "轻发":
+        out["ai_news"] = min(
+            int(quotas.get("ai_news", 5)), int(getattr(config, "PLAN_LIGHT_NEWS_COUNT", 1))
+        )
+        out["ai_sidebiz"] = 0
+    # 周六强制出 GitHub 深度专栏（黄金日放深度长文）
+    force = str(getattr(config, "PLAN_FORCE_GITHUB_WEEKDAYS", "5") or "")
+    if str(p["weekday"]) in [x.strip() for x in force.split(",") if x.strip()]:
+        out["github"] = 1
+    return out

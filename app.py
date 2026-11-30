@@ -250,6 +250,7 @@ def index() -> str:
         publish_today=publish_plan_mod.today_plan(),
         publish_week=publish_plan_mod.week_plan(),
         publish_reminder=publish_plan_mod.reminder(),
+        publish_writing=publish_plan_mod.writing_summary(),
         publish_enabled=getattr(config, "USE_PUBLISH_PLAN", True),
         cal_days=content_calendar.group_by_date(cal_queue),
         cal_upcoming=content_calendar.upcoming(21),
