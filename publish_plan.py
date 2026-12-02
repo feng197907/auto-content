@@ -31,8 +31,8 @@ DEFAULT_WEEK_PLAN: dict[int, dict[str, str]] = {
     3: {"level": "连载日", "time": "20:30", "content": "副业连载新一期 · 兑现上期钩子"},
     4: {"level": "黄金日", "time": "20:30", "content": "本周最强 AI 热点 · 算账型头条"},
     5: {"level": "黄金日", "time": "10:00", "content": "深度复盘长文 / 最强 AI 热点"},
-    # 2026-12-02 改：GitHub 精选固定周日，且只有这一天生成
-    6: {"level": "GitHub精选日", "time": "10:00", "content": "GitHub 深度专栏 · 一期讲透一个近期热门项目"},
+    # 2026-12-02 改：GitHub 精选固定周日，且只有这一天生成；内容是「一周精选合集」
+    6: {"level": "GitHub精选日", "time": "10:00", "content": "GitHub 本周精选 · 一次推荐多个近期热门项目"},
 }
 
 _LEVEL_NOTE = {
@@ -40,7 +40,7 @@ _LEVEL_NOTE = {
     "连载日": "追更内容，晚间读更完整",
     "轻发": "低谷日，只发 1 条，别堆量",
     "养号": "篇均最低，留白养号",
-    "GitHub精选日": "全周唯一出 GitHub 深度专栏的日子，其他六天不生成",
+    "GitHub精选日": "全周唯一出 GitHub 周报的日子，其他六天不生成",
 }
 
 
@@ -163,7 +163,7 @@ def quota_adjust(
             int(quotas.get("ai_news", 5)), int(getattr(config, "PLAN_LIGHT_NEWS_COUNT", 1))
         )
         out["ai_sidebiz"] = 0
-    # GitHub 精选日出深度专栏（2026-12-02：固定周日，与 GITHUB_COLUMN_WEEKDAY 保持一致）
+    # GitHub 精选日出周报（2026-12-02：固定周日，与 GITHUB_COLUMN_WEEKDAY 保持一致）
     force = str(getattr(config, "PLAN_FORCE_GITHUB_WEEKDAYS", "6") or "")
     if str(p["weekday"]) in [x.strip() for x in force.split(",") if x.strip()]:
         out["github"] = 1

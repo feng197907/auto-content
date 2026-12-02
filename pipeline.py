@@ -44,45 +44,52 @@ def classify_column(item: dict[str, Any]) -> str:
 
 
 def _github_column_fallback_card(item: dict[str, Any]) -> str:
-    """专栏稿的降级卡：AI 不可用时，用真实字段拼一张项目速览，不编造。"""
-    repo = item.get("repo") or item.get("title", "")
-    stars = item.get("stars") or item.get("hot", 0)
-    stars_week = item.get("stars_week") or 0
-    url = item.get("url", "").strip()
-    desc = item.get("desc", "").strip()
-    license_name = (item.get("license") or "").strip()
-    pushed = (item.get("pushed_at") or "").strip()
-    readme = (item.get("readme") or "").strip()
+    """周报的降级卡：AI 不可用时，用真实字段拼一张多项目速览，不编造。
 
-    parts = ["<h2>一句话说清它是什么</h2>"]
-    growth = (
-        f"近一周新增 {stars_week:,} 星（增长很快）。"
-        if stars_week else ""
-    )
+    2026-12-02：栏目改成「一周精选合集」后，降级也要能列出多个项目，
+    不能只显示第一个——否则 AI 一挂，读者就看不到其余项目了。
+    """
+    repos = [r for r in (item.get("repos") or []) if isinstance(r, dict)]
+    if not repos:
+        repos = [item]  # 旧数据/单项目兼容
+
+    def _num(r: dict[str, Any], key: str) -> int:
+        try:
+            return int(r.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    parts = [f"<h2>本周 GitHub 精选：{len(repos)} 个项目</h2>"]
     parts.append(
-        f"<p><strong>{repo}</strong> 是 GitHub 上的一个开源项目，"
-        f"当前 Star 数 {stars:,}。{growth}" + (f"{desc}" if desc else "官方简介暂缺。") + "</p>"
+        "<p>下列项目按本周新增 Star 排序，数据全部来自 GitHub 官方接口，未经 AI 改写。</p>"
     )
-    parts.append("<h2>项目真实信息</h2>")
-    meta = [f"仓库：{repo}"]
-    if stars_week:
-        meta.append(f"本周新增 Star：{stars_week:,}")
-    if license_name and license_name.upper() != "NOASSERTION":
-        meta.append(f"开源许可：{license_name}")
-    if pushed:
-        meta.append(f"最近推送：{pushed}")
-    if item.get("language"):
-        meta.append(f"主要语言：{item['language']}")
-    parts.append("<p>" + " · ".join(meta) + "</p>")
-    if url:
-        parts.append(f'<p>仓库地址：<a href="{url}">{url}</a></p>')
-    if readme:
-        parts.append("<h2>怎么用：看官方 README 原文片段</h2>")
-        parts.append(f"<p>下列内容摘自项目 README，未作改写：</p><p>{readme}</p>")
+    for idx, r in enumerate(repos, 1):
+        repo = r.get("repo") or r.get("title", "")
+        stars = _num(r, "stars") or _num(r, "hot")
+        week = _num(r, "stars_week")
+        url = str(r.get("url") or "").strip()
+        desc = str(r.get("desc") or "").strip()
+
+        head = f"{idx}. {repo}"
+        if week:
+            head += f"（本周新增 {week:,} 星）"
+        parts.append(f"<p><strong>{head}</strong></p>")
+        if desc:
+            parts.append(f"<p>{desc}</p>")
+        meta = [f"总 Star：{stars:,}"]
+        if r.get("language"):
+            meta.append(str(r["language"]))
+        lic = str(r.get("license") or "").strip()
+        if lic and lic.upper() != "NOASSERTION":
+            meta.append(lic)
+        parts.append("<p>" + " · ".join(meta) + "</p>")
+        if url:
+            parts.append(f'<p>仓库：<a href="{url}">{url}</a></p>')
+
     parts.append("<h2>说明</h2>")
     parts.append(
-        "<p>本期是未经 AI 改写的原始素材卡，所有信息来自 GitHub 官方接口，"
-        "不含任何虚构内容。AI 服务恢复后将自动生成完整解读。</p>"
+        f"<p>本期共 {len(repos)} 个项目，所有信息来自 GitHub 官方接口，不含任何虚构内容。"
+        "AI 服务恢复后将自动生成完整解读。</p>"
     )
     return "\n".join(parts)
 
@@ -215,6 +222,61 @@ def mark_github_generated(now: datetime | None = None) -> None:
     state = load_column_state()
     state["last_github_date"] = (now or datetime.now()).date().isoformat()
     save_column_state(state)
+
+
+def _pack_github_weekly(repos: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """把 N 个 GitHub 项目打包成一篇「本周精选」稿件的素材。
+
+    为什么打包（2026-12-02）：周日出的是"一周精选推荐的项目"（合集），
+    不是单项目深挖。一篇稿件只能对应一个队列条目，所以把多个项目的
+    真实字段收进 repos 列表，提示词按合集结构展开；标题/正文仍是一个条目。
+
+    返回 None 表示没有可用项目，调用方应跳过（不占配额、不写状态文件）。
+    """
+    valid = [
+        r for r in (repos or [])
+        if str(r.get("repo") or r.get("url") or "").strip()
+    ]
+    if not valid:
+        return None
+
+    # 按"本周新增星标"降序：最有热度的排前面，写作时按这个顺序展开
+    def _week(r: dict[str, Any]) -> int:
+        try:
+            return int(r.get("stars_week") or 0) or int(r.get("stars") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    valid.sort(key=_week, reverse=True)
+
+    def _short(r: dict[str, Any]) -> str:
+        name = str(r.get("repo") or "").strip()
+        return name.split("/")[-1] if "/" in name else name
+
+    def _num(r: dict[str, Any], key: str) -> int:
+        try:
+            return int(r.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    top = valid[0]
+    total_stars = sum(_num(r, "stars") for r in valid)
+    total_week = sum(_num(r, "stars_week") for r in valid)
+    short_names = "、".join(_short(r) for r in valid[:3])
+    return {
+        "column": "github",
+        # 占位标题：最终标题由 AI 按 GITHUB_COLUMN_TITLE_RULE 重拟
+        "title": f"GitHub 本周精选：{len(valid)} 个值得关注的项目",
+        "desc": f"本周 GitHub 上 {len(valid)} 个近期涨星快的开源项目：{short_names} 等。",
+        "url": str(top.get("url") or "").strip(),
+        "source": "GitHub趋势榜",
+        "hot": total_week or total_stars,
+        # 合集素材：提示词与降级卡都从这里读
+        "repos": valid,
+        "repo": str(top.get("repo") or ""),
+        "stars": total_stars,
+        "stars_week": total_week,
+    }
 
 
 def _smart_summary(raw: str, limit: int = 400) -> str:
@@ -756,24 +818,34 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
             added += 1
         return added
 
-    # 1. GitHub 深度专栏：到期当天 1 篇，走专用提示词
+    # 1. GitHub 周报：只在周日 1 篇（2026-12-02 改成「一周精选合集」），走专用提示词。
+    #    抓 N 个项目打包成一篇，而不是只讲透一个——用户要的是"一周精选推荐的项目"。
     gh_quota = max(0, int(quotas.get("github", 0)))
     if gh_quota > 0:
         try:
-            recommended = {
-                str(a.get("url", "")).rstrip("/")
-                for a in load_queue()
-                if a.get("column") == "github" and a.get("url")
-            }
+            recommended: set[str] = set()
+            for a in load_queue():
+                if a.get("column") != "github":
+                    continue
+                if a.get("url"):
+                    recommended.add(str(a["url"]).rstrip("/"))
+                # 合集稿：把里面每个项目都算"推荐过"，避免下周同一批又上一遍
+                for r in (a.get("repos") or []):
+                    if isinstance(r, dict) and r.get("url"):
+                        recommended.add(str(r["url"]).rstrip("/"))
         except Exception:  # noqa: BLE001 - 去重失败不该挡住生成
             recommended = set()
+        weekly_n = max(1, int(getattr(config, "GITHUB_WEEKLY_COUNT", 6)))
         gh = hot_topics.fetch_github(
-            gh_quota,
+            weekly_n,
             min_stars=getattr(config, "GITHUB_COLUMN_MIN_STARS", 1000),
             column=True,
             exclude_urls=recommended,
         )
-        take(gh, gh_quota, "github")
+        packed = _pack_github_weekly(gh)
+        # 打包稿直接入 items（不走 take：合集是 1 个条目对应 1 篇，不需要实体去重）
+        if packed and not topic_blocked(packed) and len(items) < gh_quota:
+            items.append(packed)
 
     # 2. AI 副业：热榜/一手源命中副业词的优先 > 公众号搜索（素材补充）> 兜底词库
     #    2026-11-24 调整：原来第一个来源是搜狗微信搜索（同行写过的稿），实测 9 篇
@@ -1028,34 +1100,34 @@ def fetch_topic_items(limit: int) -> list[dict[str, Any]]:
     seen: set[str] = set()
     used_entities: set[str] = set()  # 同一主体只占一个名额，避免一条新闻两个语言版本都进
 
-    # 0. GitHub 深度专栏：只在每周日占 1 篇（2026-12-02 改，其余六天为 0），放队列最前面。
-    #    跟第 6 步"GitHub 当热点线索"是两回事，互不冲突（专栏走专用提示词）。
-    #    网页手动生成也走这里，必须同样受"只在周日"约束，否则多点几次就天天出专栏。
+    # 0. GitHub 周报：只在每周日占 1 篇（2026-12-02 改为「一周精选合集」），放队列最前面。
+    #    跟第 6 步"GitHub 当热点线索"是两回事，互不冲突（周报走专用提示词）。
+    #    网页手动生成也走这里，必须同样受"只在周日"约束，否则多点几次就天天出周报。
     column_quota = min(getattr(config, "DAILY_GITHUB_COLUMN", 1), limit) if github_column_due() else 0
     if column_quota > 0:
-        # 去重：已推荐过的仓库不再重复上（读队列里 column=github 的 url）
+        # 去重：已推荐过的项目不再重复上（读队列里 column=github 的 url 与 repos）
         try:
-            recommended = {
-                str(a.get("url", "")).rstrip("/")
-                for a in load_queue()
-                if a.get("column") == "github" and a.get("url")
-            }
+            recommended: set[str] = set()
+            for a in load_queue():
+                if a.get("column") != "github":
+                    continue
+                if a.get("url"):
+                    recommended.add(str(a["url"]).rstrip("/"))
+                for r in (a.get("repos") or []):
+                    if isinstance(r, dict) and r.get("url"):
+                        recommended.add(str(r["url"]).rstrip("/"))
         except Exception:  # noqa: BLE001 - 去重失败不该挡住生成
             recommended = set()
+        weekly_n = max(1, int(getattr(config, "GITHUB_WEEKLY_COUNT", 6)))
         column_items = hot_topics.fetch_github(
-            column_quota,
+            weekly_n,
             min_stars=getattr(config, "GITHUB_COLUMN_MIN_STARS", 1000),
             column=True,
             exclude_urls=recommended,
         )
-        for candidate in column_items:
-            if len(items) >= column_quota:
-                break
-            key = (candidate.get("url") or candidate.get("title") or "").strip()
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            items.append(candidate)
+        packed = _pack_github_weekly(column_items)
+        if packed and not topic_blocked(packed) and len(items) < column_quota:
+            items.append(packed)
 
     def take(candidates: list[dict[str, Any]], quota: int) -> None:
         """按配额取候选，用 url（退回 title）去重，不超过总上限 limit。"""
@@ -1244,93 +1316,83 @@ def word_count(body: str) -> int:
     return len(re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", body)))
 
 
-def _build_github_column_prompt(item: dict[str, Any]) -> str:
-    """GitHub 深度专栏专用提示词：一期讲透一个高星标项目。
-
-    素材全部来自 GitHub API 的真实字段，AI 只做组织和解释，不许编造
-    star 数、许可、更新时间、命令参数或项目能力。
-    """
-    repo = item.get("repo") or item.get("title", "")
-    desc = item.get("desc", "").strip()
-    url = item.get("url", "").strip()
-    stars = item.get("stars") or item.get("hot", 0)
-    stars_week = item.get("stars_week") or 0
-    forks = item.get("forks", 0)
-    language = item.get("language", "").strip()
-    license_name = item.get("license", "").strip()
-    pushed_at = item.get("pushed_at", "").strip()
-    topics = item.get("topics") or []
-    readme = item.get("readme", "").strip()
-
-    # 把客观事实列成清单，AI 照抄即可，不需要（也不允许）去记、去猜
-    facts = [
-        f"项目全名：{repo}",
-        f"仓库地址：{url or '（素材未提供，不许自己拼）'}",
-        f"Star 数：{stars:,}" if isinstance(stars, int) else f"Star 数：{stars}",
-    ]
-    if stars_week:
-        facts.append(
-            f"本周新增 Star：{stars_week:,}（这是选它的理由——近期增长快、热度高，"
-            f"写的时候要点出这个势头，但不要编造增长率百分比或对比其他项目）"
-            if isinstance(stars_week, int) else f"本周新增 Star：{stars_week}"
+def _github_repo_block(idx: int, r: dict[str, Any]) -> str:
+    """把一个项目的真实字段列成清单，AI 照抄即可，不许记、不许猜。"""
+    repo = str(r.get("repo") or "").strip()
+    stars = r.get("stars") or 0
+    week = r.get("stars_week") or 0
+    rows = [f"项目 {idx}：{repo or '（仓库名缺失）'}"]
+    rows.append(f"  仓库地址：{r.get('url') or '（素材未提供，不许自己拼）'}")
+    rows.append(f"  Star 数：{stars:,}" if isinstance(stars, int) else f"  Star 数：{stars}")
+    if week:
+        rows.append(
+            f"  本周新增 Star：{week:,}（这是它上榜的理由，正文必须点出这个数）"
+            if isinstance(week, int) else f"  本周新增 Star：{week}"
         )
-    facts.append(
-        f"Fork 数：{forks:,}" if isinstance(forks, int) else f"Fork 数：{forks}"
-    )
-    if language:
-        facts.append(f"主要语言：{language}")
-    if license_name and license_name.upper() != "NOASSERTION":
-        facts.append(f"开源许可：{license_name}")
+    if r.get("language"):
+        rows.append(f"  主要语言：{r['language']}")
+    lic = str(r.get("license") or "").strip()
+    if lic and lic.upper() != "NOASSERTION":
+        rows.append(f"  开源许可：{lic}")
     else:
-        facts.append("开源许可：素材未明确标注，提醒读者去仓库 LICENSE 文件核对")
-    if pushed_at:
-        facts.append(f"最近推送时间：{pushed_at}（照实写日期，不要评价活不活跃）")
-    if topics:
-        facts.append("项目标签：" + "、".join(str(t) for t in topics))
-    if desc:
-        facts.append(f"官方简介：{desc}")
-
-    material = "【项目真实信息，以下每一项都来自抓取，必须照实用，一个字都不许改】\n" + "\n".join(facts)
+        rows.append("  开源许可：素材未明确标注，提醒读者去仓库 LICENSE 核对")
+    if r.get("pushed_at"):
+        rows.append(f"  最近推送时间：{r['pushed_at']}（照实写日期，不要评价活不活跃）")
+    if r.get("desc"):
+        rows.append(f"  官方简介：{r['desc']}")
+    readme = str(r.get("readme") or "").strip()
     if readme:
-        material += (
-            "\n\n【项目 README 里的安装/用法片段，原文摘录，命令参数只能从这个片段里取】\n"
-            f"{readme}"
-        )
-    else:
-        material += (
-            "\n\n（这次没抓到 README 用法片段。因此『怎么用』这一节不许编具体命令，"
-            "只允许写通用安装方式（如 pip install 项目名、git clone 仓库地址），"
-            "并明确告诉读者其余参数去仓库 README 核对。）"
-        )
+        rows.append(f"  README 片段（命令只能从这里取）：{readme}")
+    return "\n".join(rows)
 
-    growth_angle = (
-        f"本期是「近期热度榜」——这个项目本周新增 {stars_week:,} 星，"
-        f"是因为近期涨得快才被选中，不是因为累计星标多。"
-        f"开头要点出这股增长势头，让读者知道它正被大量开发者关注；"
-        f"但只允许引用给出的新增数字，不许自己算百分比或跟别的项目比。\n\n"
-        if stars_week else ""
+
+def _build_github_column_prompt(item: dict[str, Any]) -> str:
+    """GitHub 周报提示词（2026-12-02 改为「本周精选合集」）。
+
+    一期推荐 N 个近期热门项目，而不是只讲透一个——用户要的是
+    "周日出一周精选推荐的项目"。素材全部来自 GitHub API 的真实字段，
+    AI 只做取舍和组织，不许编造 star 数、许可、更新时间、命令参数或项目能力。
+
+    兼容：旧队列里的单项目稿（没有 repos 字段）把它自己当一个项目处理，
+    重写时不会被判为无素材。
+    """
+    repos = [r for r in (item.get("repos") or []) if isinstance(r, dict)]
+    if not repos:
+        # 旧数据 / 手动单项目：item 自身就是那个项目
+        repos = [item]
+
+    n = len(repos)
+    material = (
+        f"【本周项目清单（共 {n} 个），每一项都来自抓取，必须照实用，一个字都不许改】\n\n"
+        + "\n\n".join(_github_repo_block(i, r) for i, r in enumerate(repos, 1))
     )
+    # 字数随项目数走：每个项目 150-250 字，加开头结尾
+    lo = 150 * n + 150
+    hi = 250 * n + 400
+
     return (
-        "你是开源项目专栏作者，正在做一期只讲透一个项目的推荐。"
-        "读者是想知道'这东西能不能用在我身上、怎么上手'的开发者。\n\n"
-        f"{growth_angle}"
-        f"本期项目：{repo}\n"
+        f"你是开源项目周报作者，正在做一期「本周 GitHub 精选」，推荐 {n} 个近期热门项目。"
+        "读者是开发者，想知道'这周哪些项目值得花时间看、哪个跟我有关'。\n\n"
         f"{material}\n\n"
         f"{profile_mod.prompt_block()}\n\n"
         "真实性硬要求（违反即作废）：\n"
-        "1. Star 数、Fork 数、许可、最近推送时间、官方简介只能用上面给的值，不许改动、不许四舍五入编造；\n"
+        "1. 每个项目的 Star 数、本周新增 Star、许可、语言、最近推送时间、官方简介只能用上面给的值，"
+        "不许改动、不许四舍五入、不许把多个项目的数据加总；\n"
         "2. 仓库地址必须是上面给的真实链接，不许自己拼、不许猜；\n"
         "3. 项目能力只写官方简介/README 里有的，不确定的直说'素材未说明，建议看仓库 README'；\n"
-        "4. 命令参数只能取自 README 片段或通用安装方式，不许编版本号、参数名、API 路径；\n"
-        "5. 不许写'据说是''广受好评''社区活跃'这类没有依据的评价；\n"
-        "6. 不要在文末写「信息来源」「出处」或任何来源标注，排版时会统一去掉。\n\n"
+        "4. 不许把 A 项目的功能安到 B 项目头上，每个项目的描述只能用它自己那段素材；\n"
+        "5. 命令参数只能取自 README 片段或通用安装方式，不许编版本号、参数名、API 路径；\n"
+        "6. 不许写'据说是''广受好评''社区活跃'这类没有依据的评价；\n"
+        "7. 不要在文末写「信息来源」「出处」或任何来源标注，排版时会统一去掉。\n\n"
         f"{config.GITHUB_COLUMN_RULE}\n\n"
         "输出格式（严格遵守，否则无法发布）：\n"
         f"{getattr(config, 'GITHUB_COLUMN_TITLE_RULE', config.TITLE_RULE)}\n"
-        "2. 正文按专栏四节结构写，总字数 1200-1600 字，每节 300-400 字，靠真实信息写够，不靠形容词灌水；\n"
-        "3. 小标题用两个井号加一个空格开头，严格为：## 小标题文字\n"
-        "4. 需要强调的句子用**这样**加粗，每节最多一句；\n"
-        "5. 命令、配置用三个反引号单独包成代码块，一行一条命令；\n"
+        f"2. 正文按本周精选结构写，总字数 {lo}-{hi} 字；推荐 {n} 个项目就写 {n} 个小节，"
+        "不许少写也不许凑数；\n"
+        "3. 每个项目的小标题用两个井号加一个空格开头，格式：## 项目名（本周新增 X 星），"
+        "X 必须是素材里的真实值；该项目没有本周新增数据时写 ## 项目名；\n"
+        "4. 需要强调的句子用**这样**加粗，全文不超过 6 处；\n"
+        "5. 全文只在最推荐的那 1 个项目里给命令，用三个反引号单独包成代码块，一行一条；\n"
         "6. 不要写导语说明、不要解释思路，直接输出标题和正文。"
     )
 
@@ -1361,7 +1423,7 @@ def build_prompt(item: dict[str, Any]) -> str:
     source = item.get("source", "实时热榜")
     url = item.get("url", "").strip()
 
-    # GitHub 深度专栏：一期讲透一个项目，走专用提示词，不套资讯结构
+    # GitHub 本周精选（周日一篇周报，推荐多个项目），走专用提示词，不套资讯结构
     if item.get("column") == "github":
         return _build_github_column_prompt(item)
 
@@ -2563,9 +2625,13 @@ def make_article(
         mode = "真实素材卡"
     else:
         # 按素材厚度定字数门槛：厚素材要求长，只有标题的反而不能长（长了必注水）
-        # 专栏稿素材是 GitHub 结构化信息，按专栏深度单独给门槛，不受简介长短影响
+        # GitHub 周报：按推荐项目数算（每个至少 150 字 + 开头结尾），
+        # 项目多的自然要求更长，避免 6 个项目只写 500 字草草带过。
         if topic_item.get("column") == "github":
-            min_words = 1100
+            _repo_n = len(
+                [r for r in (topic_item.get("repos") or []) if isinstance(r, dict)]
+            ) or 1
+            min_words = max(300, 150 * _repo_n + 100)
         else:
             min_words = config.ARTICLE_MIN_WORDS[material_grade(desc)]
         prompt = prompt_override or build_prompt(topic_item)

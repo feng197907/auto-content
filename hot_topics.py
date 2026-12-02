@@ -1111,7 +1111,7 @@ def fetch_github_trending_daily_top(
     """GitHub Trending「当日涨星」里最靠前的 AI 项目（默认 TOP3）。
 
     与 fetch_github(column=True) 的区别：
-      · 那个是"每周日 1 篇的深度专栏"，门槛 1000 星、按周涨星选，吃透一个项目；
+      · 那个是"每周日 1 篇的 GitHub 周报"，门槛 1000 星、按周涨星选，一次盘点多个项目；
       · 这个是"每日热点资讯"，按当日涨星选，进早报占 1 条，只讲"今天这个项目涨疯了"。
     since=daily 时 Trending 页给的是 "N stars today"，正是"当日涨星"。
     """
