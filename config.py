@@ -813,7 +813,7 @@ AI_KEYWORDS_EN = [
 ]
 
 # ---- GitHub Trending 当日涨星 TOP（2026-11-24 新增）----
-# 方向三要的是"当日涨星 TOP3 的 AI 项目"，与"每 3 天 1 篇的深度专栏"是两件事：
+# 方向三要的是"当日涨星 TOP3 的 AI 项目"，与"每周日 1 篇的深度专栏"是两件事：
 # 专栏 = 吃透一个项目（长稿、专用提示词）；这里 = 每日热点资讯（占早报 1 条）。
 # Trending 的 since=daily 分支自带 "N stars today" 字段，正是"当日涨星"。
 USE_GITHUB_TRENDING_DAILY = os.getenv("USE_GITHUB_TRENDING_DAILY", "1") == "1"
@@ -978,8 +978,8 @@ SIDE_BIZ_KEYWORDS = [
 #   1. AI早报     ：每天 5 条（AI/科技资讯，含热榜与 RSS）
 #   2. AI副业     ：每日散稿已停发（0 条），改走下面的「工具测评」连载系列——
 #                   每周二、周四自动出 1 期，审核页手动点「写下一期」随时可写
-#   3. GitHub精选 ：每 3 天 1 条（一期讲透一个高星标项目）
-# 每天自动生成 = 早报 5 条（GitHub 到期当天再多 1 条）；
+#   3. GitHub精选 ：只在每周日 1 条（一期讲透一个近期热门项目），其余六天不生成
+# 每天自动生成 = 早报 5 条（周日的 GitHub 精选日再多 1 条）；
 # 副业连载只在每周二、周四 +1 期，其余日期没有副业散稿。
 # 全部生成后进 pending 待审队列，由用户逐条审核，不自动发布。
 DAILY_NEWS_COUNT = max(0, int(os.getenv("DAILY_NEWS_COUNT", "5")))
@@ -989,11 +989,15 @@ BATCH_SIZE = DAILY_NEWS_COUNT + DAILY_SIDE_BIZ_COUNT  # 每日默认总数（不
 # ---- GitHub 深度专栏（2026-11-23 新增）----
 # 与上面"GitHub 当热点线索写资讯"是两回事：这是独立栏目，一期讲透一个项目，
 # 格式统一为"是什么 + 解决什么问题 + 怎么用（可复制命令）"。
-# 节奏：每 GITHUB_COLUMN_INTERVAL_DAYS 天出 1 篇（默认 3 天），到期当天自动多生成 1 篇。
+# 节奏（2026-12-02 改）：默认只在每周日（weekday=6）出 1 篇，周一到周六不生成。
+# 当天已出过就不再重复（靠 last_github_date 判重），避免同日多跑几次任务就多生成。
+# 想改回"每 N 天到期"模式：把 GITHUB_COLUMN_WEEKDAY 设为 -1，走 GITHUB_COLUMN_INTERVAL_DAYS。
 # 上次生成日期单独记在 COLUMN_STATE_FILE，不受待审稿 3 天清理影响——
 # 否则稿一被清掉就会误判成"从没出过"，变成天天生成。
 USE_GITHUB_COLUMN = os.getenv("USE_GITHUB_COLUMN", "1") == "1"
 DAILY_GITHUB_COLUMN = max(0, int(os.getenv("DAILY_GITHUB_COLUMN", "1")))
+# 0=周一 … 5=周六，6=周日；-1 表示不启用"固定星期"模式，回退到间隔天数模式
+GITHUB_COLUMN_WEEKDAY = int(os.getenv("GITHUB_COLUMN_WEEKDAY", "6"))
 GITHUB_COLUMN_INTERVAL_DAYS = max(1, int(os.getenv("GITHUB_COLUMN_INTERVAL_DAYS", "3")))
 COLUMN_STATE_FILE = "data/column_state.json"
 # 选项目看"近期涨得快"：主源 Trending 周榜（本周新增星标），
@@ -1332,6 +1336,15 @@ PUBLISH_LEVEL_WRITING = {
         "length": "在规定字数范围内取下限，少铺陈、多短句",
         "focus": "突出一个能被记住的数字或结论，标题本身就能当贴图文案",
         "cta": "结尾留一句互动提问，为明天重启做铺垫",
+    },
+    # 2026-12-02 新增：GitHub 精选固定周日（全周唯一）。
+    # 专栏稿有自己的专用提示词不会走到这里，这套规则管的是同日的资讯稿。
+    "GitHub精选日": {
+        "summary": "全周唯一出 GitHub 深度专栏的日子，资讯稿只做轻量补充",
+        "depth": "GitHub 专栏是今天的主角，资讯稿只交代「这件事对普通用户意味着什么」，不抢深度位",
+        "length": "字数取下限，手机两屏读完",
+        "focus": "前半句保留新闻主体，后半句给一个今天就能用的判断或动作",
+        "cta": "结尾一句具体提问，别写「你怎么看」",
     },
 }
 

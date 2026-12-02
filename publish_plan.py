@@ -30,8 +30,9 @@ DEFAULT_WEEK_PLAN: dict[int, dict[str, str]] = {
     2: {"level": "轻发", "time": "12:10", "content": "AI 资讯头条 · 控量不追爆款"},
     3: {"level": "连载日", "time": "20:30", "content": "副业连载新一期 · 兑现上期钩子"},
     4: {"level": "黄金日", "time": "20:30", "content": "本周最强 AI 热点 · 算账型头条"},
-    5: {"level": "黄金日", "time": "10:00", "content": "GitHub 专栏 / 深度复盘长文"},
-    6: {"level": "养号", "time": "", "content": "只发 1 条贴图或休息 · 养号"},
+    5: {"level": "黄金日", "time": "10:00", "content": "深度复盘长文 / 最强 AI 热点"},
+    # 2026-12-02 改：GitHub 精选固定周日，且只有这一天生成
+    6: {"level": "GitHub精选日", "time": "10:00", "content": "GitHub 深度专栏 · 一期讲透一个近期热门项目"},
 }
 
 _LEVEL_NOTE = {
@@ -39,6 +40,7 @@ _LEVEL_NOTE = {
     "连载日": "追更内容，晚间读更完整",
     "轻发": "低谷日，只发 1 条，别堆量",
     "养号": "篇均最低，留白养号",
+    "GitHub精选日": "全周唯一出 GitHub 深度专栏的日子，其他六天不生成",
 }
 
 
@@ -152,6 +154,7 @@ def quota_adjust(
         return dict(quotas)
     p = today_plan(today)
     out = dict(quotas)
+    # 注：周日已改为「GitHub精选日」，养号分支保留给手工配置的养号日使用
     if p["level"] == "养号":
         out["ai_news"] = int(getattr(config, "PLAN_REST_NEWS_COUNT", 0))
         out["ai_sidebiz"] = 0
@@ -160,8 +163,8 @@ def quota_adjust(
             int(quotas.get("ai_news", 5)), int(getattr(config, "PLAN_LIGHT_NEWS_COUNT", 1))
         )
         out["ai_sidebiz"] = 0
-    # 周六强制出 GitHub 深度专栏（黄金日放深度长文）
-    force = str(getattr(config, "PLAN_FORCE_GITHUB_WEEKDAYS", "5") or "")
+    # GitHub 精选日出深度专栏（2026-12-02：固定周日，与 GITHUB_COLUMN_WEEKDAY 保持一致）
+    force = str(getattr(config, "PLAN_FORCE_GITHUB_WEEKDAYS", "6") or "")
     if str(p["weekday"]) in [x.strip() for x in force.split(",") if x.strip()]:
         out["github"] = 1
     return out

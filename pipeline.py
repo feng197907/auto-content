@@ -174,24 +174,39 @@ def save_column_state(state: dict[str, Any]) -> None:
 
 
 def github_column_due(now: datetime | None = None) -> bool:
-    """GitHub 专栏是否到期（距上次生成满 N 天）。
+    """GitHub 专栏今天该不该生成。
+
+    两种模式（2026-12-02 改，默认第一种）：
+      · 固定星期（GITHUB_COLUMN_WEEKDAY >= 0，默认 6=周日）：
+        只在指定星期几出，其他日子一律不生成；当天已出过则不再重复。
+      · 间隔天数（GITHUB_COLUMN_WEEKDAY = -1）：距上次满 N 天就出，兼容旧配置。
 
     为什么要单独状态文件：待审核稿 3 天就被清理，如果只看队列里有没有
     github 稿，稿一被清掉就误判成"从没出过"，会天天生成。状态文件不受清理影响。
-
-    首次运行（无记录）视为到期，立刻出第一篇。
     """
     if not getattr(config, "USE_GITHUB_COLUMN", True):
         return False
+
+    today = (now or datetime.now()).date()
     state = load_column_state()
     last = str(state.get("last_github_date", "")).strip()[:10]
+
+    weekday_cfg = int(getattr(config, "GITHUB_COLUMN_WEEKDAY", 6))
+    if weekday_cfg >= 0:
+        # 固定星期模式：不是那天就干脆不生成
+        if today.weekday() != weekday_cfg % 7:
+            return False
+        # 同一天已生成过（任务重跑/手动补跑）就不再出第二篇
+        return last != today.isoformat()
+
+    # 旧模式：距上次生成满 N 天；无记录视为到期，立刻出第一篇
     if not last:
         return True
     try:
         last_day = datetime.strptime(last, "%Y-%m-%d")
     except ValueError:
         return True
-    gap = ((now or datetime.now()).date() - last_day.date()).days
+    gap = (today - last_day.date()).days
     return gap >= getattr(config, "GITHUB_COLUMN_INTERVAL_DAYS", 3)
 
 
@@ -565,7 +580,8 @@ def _translation_block(item: dict[str, Any]) -> str:
 def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
     """算今天各栏目该生成几篇。daily_job 每天调用一次。
 
-    GitHub 专栏按"距上次满 3 天"到期才出；早报/副业按配置每天固定量。
+    GitHub 专栏默认只在周日生成（1 篇），周一到周六为 0；
+    早报/副业按配置每天固定量。
     """
     quotas = {
         "github": (
@@ -1012,9 +1028,9 @@ def fetch_topic_items(limit: int) -> list[dict[str, Any]]:
     seen: set[str] = set()
     used_entities: set[str] = set()  # 同一主体只占一个名额，避免一条新闻两个语言版本都进
 
-    # 0. GitHub 深度专栏：到期才占 1 篇（默认每 3 天），放队列最前面。
+    # 0. GitHub 深度专栏：只在每周日占 1 篇（2026-12-02 改，其余六天为 0），放队列最前面。
     #    跟第 6 步"GitHub 当热点线索"是两回事，互不冲突（专栏走专用提示词）。
-    #    网页手动生成也走这里，必须同样受 3 天节奏约束，否则多点几次就天天出专栏。
+    #    网页手动生成也走这里，必须同样受"只在周日"约束，否则多点几次就天天出专栏。
     column_quota = min(getattr(config, "DAILY_GITHUB_COLUMN", 1), limit) if github_column_due() else 0
     if column_quota > 0:
         # 去重：已推荐过的仓库不再重复上（读队列里 column=github 的 url）
