@@ -4,9 +4,13 @@
 但阅读篇均被稀释——周五 57.2、周六 79.9 是黄金日，周一 13.8、周日 24.2 是低谷。
 计划把好内容挪到黄金日，低谷日轻发或养号，避免自己跟自己抢流量。
 
-设计取舍（和 content_calendar.py 一致）：
-  - 只做「提醒 + 展示」，不改自动生成主链路：机器不替人决定停发/改栏目，
-    计划是给人看的行动建议，发不发、发哪篇由人在审核页拍板。
+设计取舍：
+  - 「发布」由人拍板：发不发、发哪篇仍在审核页人工决定，机器不替人停发/改栏目。
+  - 「生成量」跟着计划走（2026-12-03 改）：quota_adjust() 按当天 level 收紧
+    AI 早报条数，避免连载日/低谷日照堆 5 条资讯、稿子发不出去还白烧成本。
+    关掉 config.PLAN_AWARE_QUOTAS 可回到「每天固定条数」的旧逻辑。
+  - 连载、GitHub 周报各有独立节奏（series.py / github_column_due），
+    不归 quota_adjust 管，避免两处配置打架。
   - 计划表放 config.PUBLISH_WEEK_PLAN，改配置就能调，不用动代码；
     连载日直接读 config.SERIES_PUBLISH_WEEKDAYS，避免两处配置打架。
   - 时段是行业通例建议，不是数据结论（复盘暂缺时段字段）——
@@ -108,7 +112,14 @@ def push_note(today: date | None = None) -> str:
     p = today_plan(today)
     if p["note"]:
         lines.append(f"理由：{p['note']}")
-    lines.append("每天 1 条头条 + 1 条贴图次条，别一天堆 3-6 条（会互相分流）。")
+    # 生成量跟排期走后，把「今天生成几条」写实，别再说泛泛的 3-6 条
+    n = quota_adjust(
+        {"ai_news": int(getattr(config, "DAILY_NEWS_COUNT", 5))}, today=today
+    )["ai_news"]
+    lines.append(
+        f"今日按排期生成 AI 早报 {n} 篇（副业连载 / GitHub 周报按各自节奏单独出）；"
+        "发布仍是 1 条头条 + 1 条贴图次条，别堆量互相分流。"
+    )
     return "\n".join(lines)
 
 
@@ -146,25 +157,21 @@ def writing_rule(today: date | None = None) -> str:
 def quota_adjust(
     quotas: dict[str, int], today: date | None = None
 ) -> dict[str, int]:
-    """可选的产量调整，默认关（PLAN_AWARE_QUOTAS）。
+    """按今日发布定位收紧「AI 早报」生成条数（2026-12-03 起默认开）。
 
-    返回新 dict，不改入参。只调条数/专栏到期，不碰生成与校验链路。
+    返回新 dict，不改入参。只动 ai_news：
+      - ai_sidebiz 由 config.DAILY_SIDE_BIZ_COUNT 全局控制（副业散稿）；
+      - github 由 pipeline.github_column_due() 判定（固定周日），这里不再强制，
+        避免和「只在周日」的判定打架；
+      - 副业连载由 series.generate_next() 独立生成，不占任何配额。
+    未知 level 或开关关闭时原样返回，保证自定义周计划 / 回退旧逻辑都安全。
     """
-    if not getattr(config, "PLAN_AWARE_QUOTAS", False):
+    if not getattr(config, "PLAN_AWARE_QUOTAS", True):
         return dict(quotas)
     p = today_plan(today)
+    table = getattr(config, "PUBLISH_LEVEL_NEWS_QUOTAS", {}) or {}
+    if p["level"] not in table:
+        return dict(quotas)
     out = dict(quotas)
-    # 注：周日已改为「GitHub精选日」，养号分支保留给手工配置的养号日使用
-    if p["level"] == "养号":
-        out["ai_news"] = int(getattr(config, "PLAN_REST_NEWS_COUNT", 0))
-        out["ai_sidebiz"] = 0
-    elif p["level"] == "轻发":
-        out["ai_news"] = min(
-            int(quotas.get("ai_news", 5)), int(getattr(config, "PLAN_LIGHT_NEWS_COUNT", 1))
-        )
-        out["ai_sidebiz"] = 0
-    # GitHub 精选日出周报（2026-12-02：固定周日，与 GITHUB_COLUMN_WEEKDAY 保持一致）
-    force = str(getattr(config, "PLAN_FORCE_GITHUB_WEEKDAYS", "6") or "")
-    if str(p["weekday"]) in [x.strip() for x in force.split(",") if x.strip()]:
-        out["github"] = 1
+    out["ai_news"] = max(0, int(table[p["level"]]))
     return out

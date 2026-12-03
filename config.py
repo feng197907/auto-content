@@ -971,18 +971,21 @@ SIDE_BIZ_KEYWORDS = [
     "变现", "赚钱", "增收", "接单", "AI副业", "AI 副业",
 ]
 
-# ---- 三条内容线的每日排期（2026-11-23 定档，2026-11-28 调整）----
+# ---- 三条内容线的每日排期（2026-11-23 定档，2026-12-03 起按发布排期分档）----
 # 审核页三个栏目 tab 对应三条内容线，各自节奏不同：
-#   1. AI早报     ：每天 5 条（AI/科技资讯，含热榜与 RSS）
+#   1. AI早报     ：按当天发布定位生成（轻发 1 / 连载日 0 / 黄金日 2 / 周日 0），
+#                    DAILY_NEWS_COUNT 只是关掉排期配额后的固定上限（默认 5）
 #   2. AI副业     ：每日散稿已停发（0 条），改走下面的「工具测评」连载系列——
 #                   每周二、周四自动出 1 期，审核页手动点「写下一期」随时可写
 #   3. GitHub精选 ：只在每周日 1 条（本周热门项目精选合集，一次推荐多个），其余六天不生成
-# 每天自动生成 = 早报 5 条（周日的 GitHub 精选日再多 1 条）；
-# 副业连载只在每周二、周四 +1 期，其余日期没有副业散稿。
+# 一周约 9 篇（6 条资讯 + 2 期连载 + 1 篇 GitHub 周报），不再是天天 5 条堆备稿；
+# 配额表见下方 PUBLISH_LEVEL_NEWS_QUOTAS，生成量不等于发布量。
 # 全部生成后进 pending 待审队列，由用户逐条审核，不自动发布。
 DAILY_NEWS_COUNT = max(0, int(os.getenv("DAILY_NEWS_COUNT", "5")))
 DAILY_SIDE_BIZ_COUNT = max(0, int(os.getenv("DAILY_SIDE_BIZ_COUNT", "2")))
-BATCH_SIZE = DAILY_NEWS_COUNT + DAILY_SIDE_BIZ_COUNT  # 每日默认总数（不含周日的 GitHub 周报）
+# 关掉 PLAN_AWARE_QUOTAS 时的每日固定总量；开启排期配额后实际条数由
+# publish_plan.quota_adjust() 按当天 level 决定（不含周日的 GitHub 周报）。
+BATCH_SIZE = DAILY_NEWS_COUNT + DAILY_SIDE_BIZ_COUNT
 
 # ---- GitHub 本周精选（2026-11-23 新增，2026-12-02 改成合集）----
 # 与上面"GitHub 当热点线索写资讯"是两回事：这是独立栏目，周日出一篇周报，
@@ -1299,8 +1302,10 @@ SERIES_TITLE_RULE = """\
 5. 标题里的数字必须和素材或正文完全一致，拿不准就别在标题里写数字。
 6. 禁止诱导词：揭秘、震惊、速看、炸裂、马上删、惊呆、血亏、封神。"""
 
-# ---- 发布节奏计划（2026-11-30 按复盘数据定档）----
-# 只做提醒不改生成：周五/周六篇均最高放重点，周一/周日低谷轻发养号。
+# ---- 发布节奏计划（2026-11-30 按复盘数据定档，2026-12-03 起同时管生成量）----
+# 周五/周六篇均最高放重点，周一/周三低谷轻发，周日固定出 GitHub 周报。
+# 2026-12-03 改：不再只做提醒——每日生成条数也按这里的 level 收紧（见下方配额表），
+# 避免连载日/低谷日照堆 5 条资讯、稿发不出去还白烧成本。
 # 时段是行业通例建议，待 analytics 攒够时段样本再校准。
 USE_PUBLISH_PLAN = os.getenv("USE_PUBLISH_PLAN", "1") == "1"
 # 覆盖默认计划：{"0": {"level":"轻发","time":"12:10","content":"..."}, ...}
@@ -1350,12 +1355,36 @@ PUBLISH_LEVEL_WRITING = {
     },
 }
 
-# 生成条数是否也跟计划走（默认关：保留每天 5 条备稿，避免队列断供）。
-# 打开后：轻发日只产 1 条、养号日不产文章、周六强制出 GitHub 专栏。
-PLAN_AWARE_QUOTAS = os.getenv("PLAN_AWARE_QUOTAS", "0") == "1"
-PLAN_LIGHT_NEWS_COUNT = int(os.getenv("PLAN_LIGHT_NEWS_COUNT", "1"))
-PLAN_REST_NEWS_COUNT = int(os.getenv("PLAN_REST_NEWS_COUNT", "0"))
-PLAN_FORCE_GITHUB_WEEKDAYS = os.getenv("PLAN_FORCE_GITHUB_WEEKDAYS", "5")
+# ---- 每日生成量跟发布排期走（2026-12-03 改：默认开）----
+# 之前排期只管「提醒 + 写法」，生成端天天固定 5 条资讯，连载日也照堆 5 条，
+# 大量稿发不出去堆在待审队列里。现在按周计划的 level 定当天生成几条：
+#   轻发 1 / 连载日 0（当天只出 1 期连载）/ 黄金日 2 / GitHub精选日 0 / 养号 0
+# 一周约 9 篇，原来是一周 35 篇资讯 + 2 期连载 + 1 篇周报 = 38 篇。
+# 只管「生成」不管「发布」：人仍在审核页挑着发，生成量不等于发布量。
+# 关掉 PLAN_AWARE_QUOTAS=0 就回到旧逻辑（每天固定 DAILY_NEWS_COUNT 条）。
+PLAN_AWARE_QUOTAS = os.getenv("PLAN_AWARE_QUOTAS", "1") == "1"
+
+# level -> 当天生成几条 AI 早报资讯。
+# 副业散稿由 DAILY_SIDE_BIZ_COUNT 全局控制（当前 0），副业连载由 series.py
+# 按 SERIES_PUBLISH_WEEKDAYS 独立生成，GitHub 周报由 github_column_due() 固定周日——
+# 三者都不占这张表，避免「排期」和「栏目节奏」两处打架。
+PUBLISH_LEVEL_NEWS_QUOTAS: dict[str, int] = {
+    "轻发": 1,
+    "连载日": 0,
+    "黄金日": 2,
+    "GitHub精选日": 0,
+    "养号": 0,
+}
+# 想临时调某档产量，.env 里写 PLAN_LEVEL_NEWS_QUOTAS="轻发:1,黄金日:3" 即可，不用改代码。
+# 未知 level 不干预（保持原配额），避免自定义 PUBLISH_WEEK_PLAN 时误伤。
+_raw_level_quotas = os.getenv("PLAN_LEVEL_NEWS_QUOTAS", "").strip()
+if _raw_level_quotas:
+    for _part in _raw_level_quotas.split(","):
+        if ":" not in _part:
+            continue
+        _k, _v = (x.strip() for x in _part.split(":", 1))
+        if _k and _v.isdigit():
+            PUBLISH_LEVEL_NEWS_QUOTAS[_k] = int(_v)
 
 SERIES_EPISODE_STRUCTURE = """【连载结构（必须遵守）】
 这是「{series_title}」系列的第 {episode_no}/{total} 期，本期主题：{episode_topic}（{episode_angle}）。

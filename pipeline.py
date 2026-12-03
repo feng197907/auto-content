@@ -642,8 +642,9 @@ def _translation_block(item: dict[str, Any]) -> str:
 def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
     """算今天各栏目该生成几篇。daily_job 每天调用一次。
 
-    GitHub 专栏默认只在周日生成（1 篇），周一到周六为 0；
-    早报/副业按配置每天固定量。
+    GitHub 周报默认只在周日生成（1 篇），周一到周六为 0；
+    AI 早报按发布排期分档（轻发 1 / 连载日 0 / 黄金日 2 / GitHub精选日 0）；
+    副业散稿由 DAILY_SIDE_BIZ_COUNT 控制（当前 0），副业连载由 series.py 独立生成。
     """
     quotas = {
         "github": (
@@ -654,10 +655,13 @@ def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
         "ai_news": getattr(config, "DAILY_NEWS_COUNT", 5),
         "ai_sidebiz": getattr(config, "DAILY_SIDE_BIZ_COUNT", 2),
     }
-    # 可选：让生成条数也跟发布计划走（默认关，保留每天 5 条备稿）
+    # 让生成条数跟发布计划走（2026-12-03 默认开，PLAN_AWARE_QUOTAS=0 可回退）。
+    # 传 today 保证和 github_column_due(now) 用同一天，跨日补跑不会两边错位。
     try:
         import publish_plan
-        return publish_plan.quota_adjust(quotas)
+        return publish_plan.quota_adjust(
+            quotas, today=(now or datetime.now()).date()
+        )
     except Exception:
         return quotas
 
@@ -3116,7 +3120,14 @@ def run(
     else:
         topic_items = fetch_topic_items(count)
     if not topic_items:
-        print("没有可用选题，退出。", flush=True)
+        if quotas is not None and not any(quotas.values()):
+            # 连载日/养号日按排期就是 0 条，别让日志看起来像「抓取失败」
+            print(
+                "  今日按排期无资讯/专栏生成任务（副业连载由 series 单独产出）。",
+                flush=True,
+            )
+        else:
+            print("没有可用选题，退出。", flush=True)
         report(0, "没有可用选题")
         return []
 
