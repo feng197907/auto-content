@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
+import os
 import re
 import uuid
 from datetime import datetime, timedelta
@@ -508,6 +510,69 @@ def _cjk_count(text: str) -> int:
     return len(re.findall(r"[\u4e00-\u9fff]", text))
 
 
+def _title_fingerprint(text: str) -> str:
+    """标题归一化：去掉标点/空白、统一小写，只留中英文和数字。"""
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", str(text or "").lower())
+
+
+_DIGITS_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def titles_same_topic(a: str, b: str) -> bool:
+    """判断两个标题是否在讲同一件事（同事件不同说法也拦）。
+
+    判定（任一命中即同题）：
+      1. 归一化后完全相等；
+      2. 公共前缀 ≥ 10 个字符（中文标题前半段一致，基本是同一事件）；
+      3. difflib 相似度 ≥ config.NEWS_SAME_TOPIC_RATIO。
+
+    两条保护，避免误杀：
+      · 两边都带数字但数字集合不同 → 一律当不同事件（GPT-4 / GPT-5、1 亿 / 10 亿）；
+      · 归一化后短于 10 个字符 → 不比（「AI 副业」这类泛标题没有可比信息）。
+    """
+    na, nb = _title_fingerprint(a), _title_fingerprint(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if min(len(na), len(nb)) < 10:
+        return False
+    # 版本号/金额/期数不同，是不同事件——这是误杀的主要来源，先挡掉
+    nums_a = set(_DIGITS_RE.findall(na))
+    nums_b = set(_DIGITS_RE.findall(nb))
+    if nums_a and nums_b and nums_a != nums_b:
+        return False
+    ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+    if len(os.path.commonprefix([na, nb])) >= 10 and ratio >= 0.45:
+        return True
+    return ratio >= float(getattr(config, "NEWS_SAME_TOPIC_RATIO", 0.55))
+
+
+def title_needs_rewrite(title: str) -> bool:
+    """标题是否「抽象到没有信息量」，需要换一个。
+
+    只有两种条件同时成立才判 True：
+      1. 没有阿拉伯数字，也没有中文数字词；
+      2. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是 …）。
+    有数字或具体主体的标题一律放行——「DeepSeek 融到百亿，说明一件事」
+    虽然用了抽象句式，但信息足够，不该打回。
+    """
+    text = strip_title_prefix(str(title or "")).strip()
+    if not text:
+        return True
+    if _DIGITS_RE.search(text):
+        return False
+    if any(w in text for w in getattr(config, "NEWS_TITLE_CN_NUM_WORDS", ())):
+        return False
+    # 标题里出现具体公司/产品/人物名，也算有信息量
+    lowered = text.lower()
+    for group in getattr(config, "TOPIC_ENTITY_ALIASES", []):
+        if any(str(w).lower() in lowered for w in group):
+            return False
+    patterns = getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())
+    return any(re.search(p, text) for p in patterns)
+
+
 def _is_domestic_item(item: dict[str, Any]) -> bool:
     """判断条目是不是国内中文源。
 
@@ -684,22 +749,29 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
     # 单日 2 篇（Google Antigravity），自己跟自己抢流量。
     # 队列稿的 topic 存的是原始素材标题，候选的 title/topic 也是原始标题，
     # 归一化后可直接比对；长度 >=8 才比，避免「OpenAI」这种泛标题误杀不同事件。
-    def _norm_dedup(text: str) -> str:
-        return re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", str(text or "").lower())
+    # 归一化统一走模块级 _title_fingerprint，避免两处实现漂移
+    _norm_dedup = _title_fingerprint
 
     try:
         _queued = load_queue()
     except Exception:  # noqa: BLE001 - 读队列失败不该挡住出稿
         _queued = []
     queue_topics: set[str] = set()
+    # 同题相似度比对要用原始标题（queue_topics 存的是归一化串，打日志看不出原文）
+    queue_titles: list[str] = []
     for _a in _queued:
         _u = str(_a.get("url") or "").strip().rstrip("/")
         if _u:
             seen.add(_u)
         for _f in ("topic", "title"):
-            _n = _norm_dedup(_a.get(_f))
+            _raw = str(_a.get(_f) or "").strip()
+            _n = _norm_dedup(_raw)
             if len(_n) >= 8:
                 queue_topics.add(_n)
+                queue_titles.append(_raw)
+
+    # 本批次已接受的 ai_news 标题：跨 take() 共用，拦住同批次内的同事件双稿
+    accepted_titles: list[str] = []
 
     def _replace_foreign_same_event(
         candidate: dict[str, Any], entities: set[str]
@@ -807,6 +879,23 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
                 )
                 if len(probe) >= 8 and probe in queue_topics:
                     continue
+            # 同题相似度去重（2026-12-03）：精确匹配拦不住「同一件事换个说法」。
+            # 实测「本地AI命令行接语音控制，到底是不是空话」与「…没配好，语音指挥
+            # 应用就是空话」两篇都进队列，发出去互相分流（阅读 0 / 1）。
+            if column == "ai_news" and getattr(config, "NEWS_SAME_TOPIC_DEDUP", True):
+                cand_title = str(
+                    candidate.get("topic") or candidate.get("title") or ""
+                )
+                same = next(
+                    (
+                        t for t in (queue_titles + accepted_titles)
+                        if titles_same_topic(cand_title, t)
+                    ),
+                    "",
+                )
+                if same:
+                    print(f"  同题跳过：「{cand_title[:26]}」≈「{same[:26]}」")
+                    continue
             key = (candidate.get("url") or candidate.get("title") or "").strip()
             if not key or key in seen:
                 continue
@@ -817,6 +906,9 @@ def fetch_scheduled_items(quotas: dict[str, int]) -> list[dict[str, Any]]:
                 row["pinned"] = True
             items.append(row)
             if column == "ai_news":
+                accepted_titles.append(
+                    str(row.get("title") or row.get("topic") or "")
+                )
                 for entity in entities:
                     entity_owner[entity] = len(items) - 1
             added += 1
@@ -2712,6 +2804,30 @@ def make_article(
                 title = f"GitHub 热门项目 {core}，能帮你做什么"[:22]
             else:
                 title = f"AI 圈新动向 {core}，对你意味着什么"[:22]
+
+    # 标题具体性自检（2026-12-03）：抽象的「说明一件事 / 对……的影响」点击率低。
+    # 只换标题不重写正文——structure_issues 里的标题检查会触发全文重写，对标题太重。
+    # demo 模式没有真实正文，换标题必然失败，直接跳过。
+    if not demo and getattr(config, "NEWS_TITLE_REWRITE", True):
+        if title_needs_rewrite(title):
+            draft = {
+                "title": title,
+                "body": body,
+                "desc": desc,
+                "topic": topic,
+                "source": source,
+                "url": url,
+                "column": column,
+            }
+            candidates = regenerate_titles(draft)
+            picked = next(
+                (c for c in candidates if not title_needs_rewrite(c)), ""
+            )
+            if picked:
+                print(f"  标题太抽象，换标题：「{title[:24]}」→「{picked[:24]}」")
+                title = picked
+            else:
+                print(f"  标题仍偏抽象，按原样入队：{title[:24]}")
 
     # 结尾互动钩子：代码层兜底，模型漏写也补上（2026-11-30 复盘）
     body = ensure_ending_cta(body, column)
