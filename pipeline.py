@@ -601,6 +601,45 @@ def title_needs_rewrite(title: str) -> bool:
     return bool(getattr(config, "NEWS_TITLE_REQUIRE_CONCRETE", True))
 
 
+def title_quality_score(title: str) -> int:
+    """给标题打一个粗分，用来判断重写候选是不是真的比原标题好。
+
+    2026-12-04 加：原来自动重写是「取第一个合格候选」，只要不抽象就替换，
+    从不比较谁更好——结果合规但平庸的候选把原标题顶掉了，用户体感就是
+    「重写后质量更差」。有了分数就能反过来要求：候选必须明显更好才替换。
+
+    评分只认「读者能一眼抓住的东西」，不认修辞：
+      硬锚点（数字 / 公司人名）+3   —— 11 月数据里带锚点的标题阅读最高
+      具体物（显卡 / 账单 / 工资）+2
+      落点词（你的 / 普通人 / 该不该）+2 —— 决定读者觉不觉得「跟我有关」
+      12-18 字 +2，19-22 字 +1，短于 12 字 -1
+      命中抽象句式 -3
+      命中空转词（发生变化 / 带来影响）-2
+    """
+    text = strip_title_prefix(str(title or "")).strip()
+    if not text:
+        return -99
+    score = 0
+    if title_has_strong_anchor(text):
+        score += 3
+    if title_has_concrete_object(text):
+        score += 2
+    if any(w in text for w in getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", ())):
+        score += 2
+    length = len(text)
+    if 12 <= length <= 18:
+        score += 2
+    elif 19 <= length <= 22:
+        score += 1
+    elif length < 12:
+        score -= 1
+    if any(re.search(p, text) for p in getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())):
+        score -= 3
+    if any(w in text for w in getattr(config, "TITLE_EMPTY_PHRASES", ())):
+        score -= 2
+    return score
+
+
 def _is_domestic_item(item: dict[str, Any]) -> bool:
     """判断条目是不是国内中文源。
 
@@ -2050,40 +2089,58 @@ def unwrap_paragraph_bold(body: str, keep: int = 5) -> str:
 
 
 def shorten_title(title: str, limit: int | None = None) -> str:
-    """标题超长时按中文标点切，尽量保住 TITLE_MAX_CHARS 以内的信息量。
+    """标题超长时按中文标点切，优先保住「落点」，而不是保住首句。
 
-    limit 默认取 config.TITLE_MAX_CHARS（18 字）——2026-12-04 起不再是 22 字：
-    11 月实测 17-19 字的稿中位只有 17 阅读，16 字以内中位 39，短一截明显更稳。
+    limit 默认取 config.TITLE_HARD_MAX（26 字），不是 TITLE_MAX_CHARS：
+    2026-12-04 修「重写后质量更差」——原实现优先拼首句、砍后半句，
+    把《DeepSeek融到百亿巨款，你的AI体验要变天了》(25字) 砍成
+    《DeepSeek融到百亿巨款》(14字)，落点整句消失，退化成纯播报。
+    标题规则要求的就是「事实 + 落点」两段式，砍落点等于砍掉点击理由。
+    所以：22-26 字一律完整保留，只有真超长才动刀，且动刀时优先保落点句。
 
-    公众号分享卡片大约 22 字就截断，"腾讯姚顺雨主导 AI 架构精简，而全公司 11 万人
-    面临大调整，这类扁平化变革落地难点在哪？"这种 46 字标题，读者根本看不到重点。
-
+    公众号分享卡片大约 22-26 字折叠，46 字那种标题读者根本看不到重点。
     踩过的坑：只取第一个标点前的内容，遇到"混元大模型开源后，中小团队自建推理……"
     就会切出 8 个字的"混元大模型开源后"——短到没有任何信息点。
-    所以首句不足 12 字时，改成丢掉首句、用后面完整的子句（"中小团队自建推理的成本账要怎么算"）。
     """
-    limit = int(limit or getattr(config, "TITLE_MAX_CHARS", 18))
+    limit = int(limit or getattr(config, "TITLE_HARD_MAX", 26))
     text = re.sub(r"<[^>]+>", "", title).strip()
     if len(text) <= limit:
         return text
 
     parts = [p.strip() for p in re.split(r"[：，、；？！?!]", text) if p.strip()]
+    # 拼接时剥掉子句开头的连接词（而/但/并且/同时…）。这些字不承载信息，
+    # 却正好卡在边界上：'腾讯姚顺雨主导AI架构精简，而全公司11万人面临大调整'
+    # 27 字超了 26 的线，剥掉"而"就 26 字刚好装下，能多保住一整句关键信息。
+    lead_connective = re.compile(r"^(?:而|且|但|并且|同时|另外|还有|不过|却|也|又|则)")
+    join_parts = [lead_connective.sub("", p).strip() or p for p in parts]
+    hook_words = getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", ())
 
-    # 1) 从第一句开始往后拼，能塞进 limit 的最长组合（保住主语）
+    # 1) 优先「事实 + 落点」：从后往前找带落点词的子句，和首句拼
+    #    这一条是整个函数新增的重点——落点句是点击理由，必须优先保。
+    for index in range(len(parts) - 1, 0, -1):
+        if any(w in parts[index] for w in hook_words):
+            joined = join_parts[0] + "，" + join_parts[index]
+            if 12 <= len(joined) <= limit:
+                return joined
+            # 拼不上就单独留落点句，也不要留一句没有落点的播报
+            if 12 <= len(join_parts[index]) <= limit:
+                return join_parts[index]
+
+    # 2) 没有落点词时，从第一句往后拼能塞进 limit 的最长组合（保住主语）
     for take in range(len(parts), 0, -1):
-        candidate = "，".join(parts[:take])
+        candidate = "，".join(join_parts[:take])
         if 12 <= len(candidate) <= limit:
             return candidate
 
-    # 2) 首句太短（如 8 字），丢掉它，用后面的子句
+    # 3) 首句太短（如 8 字），丢掉它，用后面完整的子句
     for index in range(1, len(parts)):
-        if 12 <= len(parts[index]) <= limit:
-            return parts[index]
-        candidate = "，".join(parts[index:])
+        if 12 <= len(join_parts[index]) <= limit:
+            return join_parts[index]
+        candidate = "，".join(join_parts[index:])
         if 12 <= len(candidate) <= limit:
             return candidate
 
-    # 3) 实在没有合适切点（比如整句没有标点），才按字数硬切
+    # 4) 实在没有合适切点（比如整句没有标点），才按字数硬切
     return text[:limit]
 
 
@@ -2852,12 +2909,29 @@ def make_article(
                 "column": column,
             }
             candidates = regenerate_titles(draft)
-            picked = next(
-                (c for c in candidates if not title_needs_rewrite(c)), ""
-            )
-            if picked:
-                print(f"  标题太抽象，换标题：「{title[:24]}」→「{picked[:24]}」")
-                title = picked
+            usable = [c for c in candidates if not title_needs_rewrite(c)]
+            if usable:
+                # 2026-12-04 改：不再「取第一个合格就换」。
+                # 原写法只要候选不抽象就顶掉原标题，哪怕它更平庸、更没信息，
+                # 用户体感就是「重写后质量更差」。改成让候选先跟自己比分数，
+                # 只有明显更好（分数更高）才替换，否则保留原标题原样入队。
+                original_score = title_quality_score(title)
+                picked = max(usable, key=title_quality_score)
+                picked_score = title_quality_score(picked)
+                # 要求「明显更好」（至少高 2 分），不是打平就换。
+                # 差 1 分属于噪声，为它换掉原标题不划算——用户抱怨的正是
+                # 「换完更差」，所以这一关宁可保守：没有更好就原样留着。
+                if picked_score - original_score >= 2:
+                    print(
+                        f"  标题太抽象，换标题（{original_score}→{picked_score}分）："
+                        f"「{title[:24]}」→「{picked[:24]}」"
+                    )
+                    title = picked
+                else:
+                    print(
+                        f"  候选不优于原标题（{original_score}→{picked_score}分），"
+                        f"保留原样：{title[:24]}"
+                    )
             else:
                 print(f"  标题仍偏抽象，按原样入队：{title[:24]}")
 
@@ -2977,6 +3051,41 @@ def optimize_article(
     return article
 
 
+def _diagnose_title_issue(title: str) -> str:
+    """告诉模型原标题具体哪里不合格。
+
+    2026-12-04 加：原来只把原标题丢给模型说「给 3 个不同角度的标题」，
+    模型不知道为什么要换，容易换个说法但把事件主体丢了——写出来的候选
+    合规却更空。把问题点明，模型才有明确的修改方向。
+    """
+    text = strip_title_prefix(str(title or "")).strip()
+    issues: list[str] = []
+    limit = getattr(config, "TITLE_MAX_CHARS", 22)
+    if len(text) > limit:
+        issues.append(f"太长（{len(text)} 字，超过 {limit} 字，信息流会把后半句折掉）")
+    # 把命中的正则换成实际命中的文字再告诉模型——
+    # 直接抛「对.{0,8}的影响」这种正则过去，模型看到的是表达式而不是问题所在。
+    hits = [
+        match.group(0)
+        for p in getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())
+        if (match := re.search(p, text))
+    ]
+    if hits:
+        issues.append(
+            "用了「" + "、".join(hits) + "」这类抽象句式，"
+            "说的是「有什么影响」而不是「具体发生了什么」"
+        )
+    if not title_has_strong_anchor(text):
+        issues.append("缺一个能一眼对上号的硬锚点（具体数字，或公司/产品/人物名）")
+    if not issues:
+        return ""
+    return (
+        "原标题的问题：" + "；".join(issues) + "\n"
+        "新标题必须解决这些问题：把「有什么影响」换成「具体发生了什么、跟我有什么关系」，"
+        "并且至少保留一个能对上号的锚点。不要为了避讳抽象词而把事件主体也丢掉。\n"
+    )
+
+
 def build_retitle_prompt(article: dict[str, Any]) -> str:
     """拼「换标题」的提示词：给正文 + 真实素材，要 3 个不同公式的候选。
 
@@ -3021,6 +3130,7 @@ def build_retitle_prompt(article: dict[str, Any]) -> str:
         "你是公众号标题编辑。任务只有一个：给同一篇文章拟 3 个不同角度的标题。\n"
         "不要重写正文，不要改变文章结论，只输出标题。\n\n"
         f"原标题：{topic}\n"
+        + _diagnose_title_issue(topic)
         + (
             "原标题是英文。这 3 个候选标题必须是通顺的中文，"
             "标题里不许留英文单词，也不许写成「英文（中文）」的中英混排；"
@@ -3045,7 +3155,12 @@ def _parse_title_candidates(
     """
     seen: set[str] = set()
     out: list[str] = []
-    material_nums = set(re.findall(r"\d+(?:\.\d+)?", desc + " " + body))
+    # 2026-12-04 修：body 是原始 HTML，直接取数字会把 style="font-size:16px"、
+    # #333、line-height:1.8 这类样式值也当成真实数字（实测占数字池的 36%）。
+    # 后果是模型自己编的数字只要撞上某个 CSS 值就能通过「数字对账」，
+    # 校验形同虚设。先把正文还原成纯文本，再取数字。
+    plain_body = body_to_text(body)
+    material_nums = set(re.findall(r"\d+(?:\.\d+)?", desc + " " + plain_body))
 
     for line in raw.strip().splitlines():
         line = line.strip()
@@ -3065,8 +3180,10 @@ def _parse_title_candidates(
         # 提示词只是软约束，这里是硬门槛——不带的一律不摆给用户选。
         if column == "github" and not re.search(r"github", line, re.I):
             continue
-        # 长度：太短没信息，太长在分享卡片被截断
-        if not (10 <= len(line) <= 24):
+        # 长度：太短没信息，太长在分享卡片被截断。
+        # 上限跟 TITLE_HARD_MAX（26）走，不再写死 24——写死会出现
+        # 「候选能通过解析、但 apply_title 又按 26 截断」这种两套口径打架。
+        if not (10 <= len(line) <= getattr(config, "TITLE_HARD_MAX", 26)):
             continue
         # 数字对账：素材/正文里找不到的数字不收。
         # "3 个信号"是计数词，正文 h2/li 数量对得上就放行。
