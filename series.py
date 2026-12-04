@@ -273,7 +273,7 @@ def _compose_series_base(item: dict[str, Any]) -> str:
         "4. 通用方法可讲，但写成建议或分析，不写成事实；\n"
         "5. 文末不要写「信息来源」「原文链接」这类标注。\n\n"
         "输出格式（严格遵守）：\n"
-        f"1. 第一行只写标题，12-20 字，痛点+好处两段式，不要加标记：\n"
+        f"1. 第一行只写标题，12-18 字，痛点+好处两段式，不要加标记：\n"
         f"{getattr(config, 'SERIES_TITLE_RULE', config.SIDE_BIZ_TITLE_RULE)}\n"
         f"2. {config.SIDE_BIZ_DATA_RULE}\n"
         "3. 小标题用两个井号加空格开头：## 小标题文字（3 个左右，陈述句）\n"

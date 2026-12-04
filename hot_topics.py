@@ -1475,9 +1475,12 @@ def _diversify_by_source(scored: list[dict[str, Any]], limit: int) -> list[dict[
 
     order = sorted(
         buckets,
+        # 2026-12-04：强源内部也按来源权重排，不再只看原始相关分。
+        # 否则知乎和 B站 都是 3 分，谁先谁后全看抓取顺序，
+        # 而两者实测阅读差一倍（76 vs 30 出头）。
         key=lambda name: (
             _weak(name),
-            buckets[name][0].get("score", 0),
+            buckets[name][0].get("score", 0) * source_bias(name),
             buckets[name][0].get("hot", 0),
         ),
         reverse=True,
@@ -1546,12 +1549,34 @@ def collect(limit: int, require_desc: bool = True) -> list[dict[str, Any]]:
             item["score"] = score
             scored.append(item)
 
-    scored.sort(key=lambda x: (x["score"], x["hot"]), reverse=True)
+    # 2026-12-04：排序乘上来源权重。相关分相同的两条，知乎/百度排在
+    # 公众号系（同行二手稿）前面，避免低阅读来源占满早报名额。
+    scored.sort(
+        key=lambda x: (x["score"] * source_bias(x.get("source", "")), x["hot"]),
+        reverse=True,
+    )
     # 默认按分排就够；但报道方向扩到五个之后，纯按分排会让热榜吃掉所有位置，
     # 海外源/官方源的 hot 天生打不过"万"级热度，所以按来源轮转保证覆盖。
     if getattr(config, "NEWS_SOURCE_DIVERSIFY", False) and len(scored) > limit:
         return _diversify_by_source(scored, limit)
     return scored[:limit]
+
+
+def source_bias(source: str) -> float:
+    """按来源乘一个权重，只影响排序，不改变是否选用。
+
+    2026-12-04 复盘：同样走 collect() 的热榜，知乎来源均 76 阅读、
+    百度 31、公众号系只有 15——差 5 倍。按 (相关分 × 权重, 热度) 排，
+    知乎/百度自然靠前，公众号系（同行二手稿）自然靠后。
+
+    权重刻意压在 1.3 以内：海外一手源的 prescore 是 4，热榜是 3，
+    1.3 倍后知乎 3.9 仍排在 4.0 之后，不会把一手源挤出去。
+    """
+    text = str(source or "")
+    for key, bias in getattr(config, "NEWS_SOURCE_BIAS", {}).items():
+        if key and key in text:
+            return float(bias)
+    return 1.0
 
 
 # ---------------------------------------------------------------------------

@@ -548,29 +548,57 @@ def titles_same_topic(a: str, b: str) -> bool:
     return ratio >= float(getattr(config, "NEWS_SAME_TOPIC_RATIO", 0.55))
 
 
-def title_needs_rewrite(title: str) -> bool:
-    """标题是否「抽象到没有信息量」，需要换一个。
+def title_has_strong_anchor(text: str) -> bool:
+    """标题里有没有「一眼能对上号」的硬锚点：数字，或具体主体名。
 
-    只有两种条件同时成立才判 True：
-      1. 没有阿拉伯数字，也没有中文数字词；
-      2. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是 …）。
-    有数字或具体主体的标题一律放行——「DeepSeek 融到百亿，说明一件事」
-    虽然用了抽象句式，但信息足够，不该打回。
+    这两类是强信号——「DeepSeek 融到百亿」「黄仁勋重回英伟达」就算后半句
+    写得再虚，读者也知道说的是哪件事、跟自己有没有关系，不该打回。
+    """
+    if _DIGITS_RE.search(text):
+        return True
+    if any(w in text for w in getattr(config, "NEWS_TITLE_CN_NUM_WORDS", ())):
+        return True
+    lowered = text.lower()
+    for group in getattr(config, "TOPIC_ENTITY_ALIASES", []):
+        if any(str(w).lower() in lowered for w in group):
+            return True
+    return False
+
+
+def title_has_concrete_object(text: str) -> bool:
+    """标题里有没有跟钱包或日常直接相关的具体物（显卡/价格/工资/账单…）。
+
+    弱信号：能证明"不空泛"，但压不住抽象句式。
+    「算力芯片涨价对AI工具使用的影响」带了"芯片""涨价"，仍然该打回——
+    因为它给的是"影响"这个空壳，不是读者能捏在手里的东西。
+    """
+    return any(w in text for w in getattr(config, "NEWS_TITLE_CONCRETE_WORDS", ()))
+
+
+def title_needs_rewrite(title: str) -> bool:
+    """标题是否该打回重写。
+
+    按优先级五级判断（2026-12-04 加前两级）：
+      1. 超过 TITLE_MAX_CHARS → 打回。信息流按 16-18 字折叠，后半句读者
+         根本看不到（11 月实测 17-19 字的稿中位只有 17 阅读）；
+      2. 有硬锚点（数字 / 公司产品人物名）→ 放行；
+      3. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是）→ 打回；
+      4. 有具体物（显卡 / 价格 / 工资…）→ 放行；
+      5. 什么都没有 → 看 NEWS_TITLE_REQUIRE_CONCRETE，默认打回。
     """
     text = strip_title_prefix(str(title or "")).strip()
     if not text:
         return True
-    if _DIGITS_RE.search(text):
+    if len(text) > getattr(config, "TITLE_MAX_CHARS", 18):
+        return True
+    if title_has_strong_anchor(text):
         return False
-    if any(w in text for w in getattr(config, "NEWS_TITLE_CN_NUM_WORDS", ())):
-        return False
-    # 标题里出现具体公司/产品/人物名，也算有信息量
-    lowered = text.lower()
-    for group in getattr(config, "TOPIC_ENTITY_ALIASES", []):
-        if any(str(w).lower() in lowered for w in group):
-            return False
     patterns = getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())
-    return any(re.search(p, text) for p in patterns)
+    if any(re.search(p, text) for p in patterns):
+        return True
+    if title_has_concrete_object(text):
+        return False
+    return bool(getattr(config, "NEWS_TITLE_REQUIRE_CONCRETE", True))
 
 
 def _is_domestic_item(item: dict[str, Any]) -> bool:
@@ -2021,8 +2049,11 @@ def unwrap_paragraph_bold(body: str, keep: int = 5) -> str:
     )
 
 
-def shorten_title(title: str, limit: int = 22) -> str:
-    """标题超长时按中文标点切，尽量保住 12-22 字的信息量。
+def shorten_title(title: str, limit: int | None = None) -> str:
+    """标题超长时按中文标点切，尽量保住 TITLE_MAX_CHARS 以内的信息量。
+
+    limit 默认取 config.TITLE_MAX_CHARS（18 字）——2026-12-04 起不再是 22 字：
+    11 月实测 17-19 字的稿中位只有 17 阅读，16 字以内中位 39，短一截明显更稳。
 
     公众号分享卡片大约 22 字就截断，"腾讯姚顺雨主导 AI 架构精简，而全公司 11 万人
     面临大调整，这类扁平化变革落地难点在哪？"这种 46 字标题，读者根本看不到重点。
@@ -2031,6 +2062,7 @@ def shorten_title(title: str, limit: int = 22) -> str:
     就会切出 8 个字的"混元大模型开源后"——短到没有任何信息点。
     所以首句不足 12 字时，改成丢掉首句、用后面完整的子句（"中小团队自建推理的成本账要怎么算"）。
     """
+    limit = int(limit or getattr(config, "TITLE_MAX_CHARS", 18))
     text = re.sub(r"<[^>]+>", "", title).strip()
     if len(text) <= limit:
         return text

@@ -174,7 +174,8 @@ def create_draft(
     token = token or get_access_token()
     article = {
         # 官方文档：标题总长度不超过 32 字（旧文档写 64，按严的来）。
-        # 我们的标题规则是 12-20 字，正常不会碰到；这里只做兜底防 45003。
+        # 我们的标题规则是 12-16 字（副业/连载两段式放宽到 18-20），
+        # 正常不会碰到 32 字；这里只做兜底防微信 45003 报错。
         "title": title[:32],
         "author": author[:16],
         "digest": (digest or "")[:120],
