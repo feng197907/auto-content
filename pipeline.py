@@ -575,21 +575,51 @@ def title_has_concrete_object(text: str) -> bool:
     return any(w in text for w in getattr(config, "NEWS_TITLE_CONCRETE_WORDS", ()))
 
 
+def title_has_hollow_quantity(text: str) -> bool:
+    """数字/量词后面跟的是不是「空壳名词」。
+
+    2026-12-18 加：《OpenAI发布插件，加3个杠杆》1/0 阅读——挂了 OpenAI
+    这个实体名又带数字 3，直接骗过「有硬锚点就放行」那一级。但「3 个
+    杠杆」跟读者没有任何关系，点进去不知道能拿到什么。
+
+    对照同样带数字的好标题：《AI帮火狐找146个漏洞》21 阅读、《GitHub
+    本周涨最快的6个开源项目》68 阅读、《这三笔账》——数字后面是可核对
+    的实物或落点，就是好标题。区别不在数字，在数字的宾语。
+
+    两个防误伤条件：
+      1. 命中落点词（信号 / 账 / 你的…）就放行——「3 个信号」「三笔账」
+         是这套体系里写对了的标题；
+      2. 必须真的带数字或量词，光说「AI 发展的方向」不算空壳量词。
+    """
+    if not any(w in text for w in getattr(config, "TITLE_HOLLOW_NOUNS", ())):
+        return False
+    if any(w in text for w in getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", ())):
+        return False
+    has_number = bool(_DIGITS_RE.search(text)) or any(
+        w in text for w in getattr(config, "NEWS_TITLE_CN_NUM_WORDS", ())
+    )
+    return has_number
+
+
 def title_needs_rewrite(title: str) -> bool:
     """标题是否该打回重写。
 
-    按优先级五级判断（2026-12-04 加前两级）：
+    按优先级六级判断（2026-12-18 加第 2 级）：
       1. 超过 TITLE_MAX_CHARS → 打回。信息流按 16-18 字折叠，后半句读者
          根本看不到（11 月实测 17-19 字的稿中位只有 17 阅读）；
-      2. 有硬锚点（数字 / 公司产品人物名）→ 放行；
-      3. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是）→ 打回；
-      4. 有具体物（显卡 / 价格 / 工资…）→ 放行；
-      5. 什么都没有 → 看 NEWS_TITLE_REQUIRE_CONCRETE，默认打回。
+      2. 空壳量词（加 3 个杠杆 / 这两类活）→ 打回。必须早于硬锚点判定，
+         否则「OpenAI + 数字 3」会骗过下一级直接放行；
+      3. 有硬锚点（数字 / 公司产品人物名）→ 放行；
+      4. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是）→ 打回；
+      5. 有具体物（显卡 / 价格 / 工资…）→ 放行；
+      6. 什么都没有 → 看 NEWS_TITLE_REQUIRE_CONCRETE，默认打回。
     """
     text = strip_title_prefix(str(title or "")).strip()
     if not text:
         return True
     if len(text) > getattr(config, "TITLE_MAX_CHARS", 18):
+        return True
+    if title_has_hollow_quantity(text):
         return True
     if title_has_strong_anchor(text):
         return False
@@ -615,6 +645,7 @@ def title_quality_score(title: str) -> int:
       12-18 字 +2，19-22 字 +1，短于 12 字 -1
       命中抽象句式 -3
       命中空转词（发生变化 / 带来影响）-2
+      空壳量词（3 个杠杆 / 两类活）-4
     """
     text = strip_title_prefix(str(title or "")).strip()
     if not text:
@@ -637,6 +668,8 @@ def title_quality_score(title: str) -> int:
         score -= 3
     if any(w in text for w in getattr(config, "TITLE_EMPTY_PHRASES", ())):
         score -= 2
+    if title_has_hollow_quantity(text):
+        score -= 4
     return score
 
 
@@ -3074,6 +3107,15 @@ def _diagnose_title_issue(title: str) -> str:
         issues.append(
             "用了「" + "、".join(hits) + "」这类抽象句式，"
             "说的是「有什么影响」而不是「具体发生了什么」"
+        )
+    if title_has_hollow_quantity(text):
+        hollows = [
+            w for w in getattr(config, "TITLE_HOLLOW_NOUNS", ()) if w in text
+        ]
+        issues.append(
+            "数字后面跟的是「" + "、".join(hollows) + "」这类空壳词，"
+            "读者点进去拿不到能核对的东西；把空壳词换成具体实物"
+            "（漏洞 / 账单 / 门槛 / 平台）或明确的落点"
         )
     if not title_has_strong_anchor(text):
         issues.append("缺一个能一眼对上号的硬锚点（具体数字，或公司/产品/人物名）")
