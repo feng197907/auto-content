@@ -989,7 +989,22 @@ function withPwd(path) {
 // 统一解析响应：401 时给出明确提示，不再把"请输入访问密码"当数据用。
 async function readJson(res) {
   if (res.status === 401) throw new Error('登录已失效，请用微信推送的链接重新打开');
-  return res.json();
+  // 后端有时返回的不是 JSON 而是 HTML（nginx 504 超时页 / Flask 500 错误页）。
+  // 直接 res.json() 会抛 "Unexpected token '<'"，用户完全看不懂。这里先读文本、
+  // 自己解析，把 HTML 错误翻译成人话并给出下一步动作。
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    const is504 = /504|Gateway Time-out|upstream timed out/i.test(text);
+    const is5xx = /50[023]|Internal Server Error|Bad Gateway|Service Unavailable/i.test(text);
+    const msg = is504
+      ? 'AI 响应超时（网关默认 60 秒掐断），请重试；若反复出现，需在服务器调大该接口的 nginx 超时'
+      : is5xx
+        ? '服务暂时开小差（服务端报错），请稍后重试'
+        : '服务返回了异常内容，请刷新页面重试';
+    throw new Error(msg);
+  }
 }
 
 async function api(path, payload) {

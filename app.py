@@ -674,7 +674,16 @@ def retitle() -> Any:
     if article is None:
         return jsonify({"ok": False, "error": "稿件不存在"}), 404
 
-    candidates = regenerate_titles(article)
+    # 兜底：任何异常都必须返回 JSON，否则 Flask 会吐 500 HTML 错误页，
+    # 前端 res.json() 解析失败只会报 "Unexpected token '<'"，用户看不出原因。
+    try:
+        candidates = regenerate_titles(article)
+    except Exception as exc:
+        print(f"  /retitle 异常：{exc}")
+        return jsonify({
+            "ok": False,
+            "error": "换标题时服务内部出错，原标题未改动，请稍后重试",
+        })
     if not candidates:
         return jsonify({
             "ok": False,

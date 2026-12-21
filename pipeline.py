@@ -1460,7 +1460,10 @@ def _call_model(prompt: str, target: dict[str, str]) -> tuple[str | None, str]:
             return None, "ratelimit"
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"], "ok"
-    except (requests.RequestException, KeyError, IndexError) as exc:
+    # 加上 ValueError：AI 服务偶发会返回 200 但 body 是 HTML 错误页，
+    # response.json() 会抛 JSONDecodeError（ValueError 子类）。不接住的话
+    # 会一路冒泡成 Flask 500 HTML，前端只能看到 "Unexpected token '<'"。
+    except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         print(f"  AI 调用失败({target['model']}): {exc}")
         return None, "error"
 
