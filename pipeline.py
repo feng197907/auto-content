@@ -605,8 +605,9 @@ def title_needs_rewrite(title: str) -> bool:
     """标题是否该打回重写。
 
     按优先级六级判断（2026-12-18 加第 2 级）：
-      1. 超过 TITLE_MAX_CHARS → 打回。信息流按 16-18 字折叠，后半句读者
-         根本看不到（11 月实测 17-19 字的稿中位只有 17 阅读）；
+      1. 超过 TITLE_MAX_CHARS → 打回。信息流会折叠过长标题的后半句；
+         2026-12-21 起阈值放宽到 26 字，为的是容纳「主体+设问钩子+落点」；
+         超过 26 字仍打回，因为那种长度折叠后钩子就看不见了；
       2. 空壳量词（加 3 个杠杆 / 这两类活）→ 打回。必须早于硬锚点判定，
          否则「OpenAI + 数字 3」会骗过下一级直接放行；
       3. 有硬锚点（数字 / 公司产品人物名）→ 放行；
@@ -642,7 +643,7 @@ def title_quality_score(title: str) -> int:
       硬锚点（数字 / 公司人名）+3   —— 11 月数据里带锚点的标题阅读最高
       具体物（显卡 / 账单 / 工资）+2
       落点词（你的 / 普通人 / 该不该）+2 —— 决定读者觉不觉得「跟我有关」
-      12-18 字 +2，19-22 字 +1，短于 12 字 -1
+      16-30 字 +2，短于 16 字 -1
       命中抽象句式 -3
       命中空转词（发生变化 / 带来影响）-2
       空壳量词（3 个杠杆 / 两类活）-4
@@ -658,11 +659,9 @@ def title_quality_score(title: str) -> int:
     if any(w in text for w in getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", ())):
         score += 2
     length = len(text)
-    if 12 <= length <= 18:
+    if 16 <= length <= 30:
         score += 2
-    elif 19 <= length <= 22:
-        score += 1
-    elif length < 12:
+    elif length < 16:
         score -= 1
     if any(re.search(p, text) for p in getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())):
         score -= 3
@@ -3260,10 +3259,11 @@ def _parse_title_candidates(
         out.append(line)
         if len(out) >= 3:
             break
-    # 2026-11-30 复盘：反差反常识标题 4 篇均 26 阅读，远低于利益直给 75、
-    # 具体信息点 71。把反差候选降到末位，用户仍可选，但默认排在后面；
-    # 若其余候选不足 3 个，反差候选自然补位，不会让换标题开天窗。
-    if getattr(config, "SUPPRESS_CONTRAST_TITLE", True):
+    # 2026-12-21 起默认不再压制反差/设问候选：用户实测「别以为本地部署就安全」
+    # 这类反常识钩子标题质量明显更好，正是他想要的那类。旧的压制逻辑
+    # （11-30 复盘反差均 26 阅读）把这类好标题排到末位，与当前偏好冲突。
+    # 保留开关，想恢复压制就在 .env 写 SUPPRESS_CONTRAST_TITLE=1。
+    if getattr(config, "SUPPRESS_CONTRAST_TITLE", False):
         def _is_contrast(title: str) -> bool:
             return any(
                 re.search(p, title) for p in (
@@ -3301,7 +3301,9 @@ def apply_title(article_id: str, title: str) -> dict[str, Any] | None:
     mode 留痕为「AI换标题」，方便回溯是谁改的。
     """
     clean = shorten_title(title)
-    if not clean or not (8 <= len(clean) <= 24):
+    # 上限跟 TITLE_HARD_MAX 走（30 字），不再写死 24——否则圈选的
+    # 28 字设问钩子标题在解析阶段能进候选，点「用这个」时却被静默拒绝。
+    if not clean or not (8 <= len(clean) <= getattr(config, "TITLE_HARD_MAX", 30)):
         return None
     queue = load_queue()
     index = -1
