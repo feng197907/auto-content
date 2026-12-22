@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from collections import Counter
@@ -378,8 +379,13 @@ def generate_status() -> Any:
     return jsonify(dict(generate_state))
 
 
-def _topic_worker(topic: str, column: str, demo: bool) -> None:
-    """话题投稿后台线程：联网搜素材 → 复用写稿链路成稿 → 入队。
+def _topic_worker(
+    topic: str, column: str, demo: bool, body: str = ""
+) -> None:
+    """话题投稿后台线程：素材 → 复用写稿链路成稿 → 入队。
+
+    body 非空时=user 粘贴的原文，直接用它当素材（不联网搜），保证写的就是原文；
+    body 为空时=老逻辑，拿 topic 当关键词联网搜素材。
 
     全程持 generate_lock（与批量生成/优化共用），因为最终都要写同一个队列，
     并发会丢稿。异常写回 topic_state，前端轮询能看到具体错误。
@@ -398,8 +404,12 @@ def _topic_worker(topic: str, column: str, demo: bool) -> None:
         if not getattr(config, "USE_TOPIC_RESEARCH", True):
             raise RuntimeError("话题投稿功能已在配置里关闭（USE_TOPIC_RESEARCH=0）")
 
-        # 1. 联网检索真实素材
-        researched = topic_research.research(topic)
+        # 1. 素材来源：有粘贴原文就直接用，否则联网搜
+        if body:
+            researched = topic_research.research_from_text(topic, body)
+            topic_state["stage"] = "正在按你粘贴的原文写稿"
+        else:
+            researched = topic_research.research(topic)
         if not researched["ok"]:
             topic_state["stage"] = "没搜到素材"
             topic_state["error"] = researched["reason"]
@@ -451,10 +461,19 @@ def topic_generate() -> Any:
     """
     data = request.get_json(silent=True) or {}
     topic = str(data.get("topic", "") or "").strip()
-    if not topic:
-        return jsonify({"ok": False, "error": "请先填话题"}), 400
-    if len(topic) > 120:
-        return jsonify({"ok": False, "error": "话题太长了（最多 120 字）"}), 400
+    body = str(data.get("body", "") or "").strip()
+    if not topic and not body:
+        return jsonify({"ok": False, "error": "请填话题或粘贴正文"}), 400
+    if len(topic) > 200:
+        return jsonify({"ok": False, "error": "标题太长了（最多 200 字）"}), 400
+    # 填了链接却没贴正文：服务器抓不到多数站点正文（反爬），
+    # 硬搜只会写出跟原文无关的文章，这里直接拦下并说明怎么做。
+    looks_like_url = bool(re.match(r"^(https?://|www\.)", topic, re.I))
+    if looks_like_url and not body:
+        return jsonify({
+            "ok": False,
+            "error": "话题投稿不能直接填链接——服务器抓不到这类网页正文，会写出不相干的文章。请把文章标题填在「话题」、正文粘贴到下面的「原文正文」框再提交。",
+        }), 400
 
     column = str(data.get("column", "ai_news") or "ai_news").strip()
     # github 专栏是结构化深度稿，话题投稿的素材是新闻搜索，不匹配，这里不接受
@@ -468,11 +487,12 @@ def topic_generate() -> Any:
         }), 409
 
     threading.Thread(
-        target=_topic_worker, args=(topic, column, demo), daemon=True
+        target=_topic_worker, args=(topic, column, demo, body), daemon=True
     ).start()
     return jsonify({
         "ok": True, "started": True, "topic": topic,
         "column": column, "demo": demo,
+        "from_body": bool(body),
     })
 
 

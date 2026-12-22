@@ -338,6 +338,47 @@ def research(topic: str) -> dict[str, Any]:
     }
 
 
+def research_from_text(
+    title: str, body: str, url: str = ""
+) -> dict[str, Any]:
+    """用用户粘贴的原文当素材（不联网搜索），返回与 research() 同结构的结果。
+
+    2026-12-22 加：话题投稿填链接时，服务器常被目标站反爬挡住（凤凰网返回 410），
+    拿不到正文就只能拿链接当关键词乱搜，写出跟原文完全无关的文章。
+    改成让用户直接粘贴原文，素材 100% 对应他给的内容。
+
+    标题和正文都原样保留措辞——真实性红线由 pipeline.build_prompt 统一把关，
+    这里只做去标签、压空白、截长度，不改写事实。
+    """
+    title = _clean(title, 120)
+    body = _clean(body, getattr(config, "TOPIC_MAX_MATERIAL_CHARS", 2200) + 500)
+    if not body:
+        return {"ok": False, "topic": title, "materials": [], "desc": "",
+                "url": url, "source": "", "reason": "正文是空的"}
+
+    # 标题若已包含在正文开头，就不重复拼，避免素材里出现两遍标题
+    desc = body
+    if title and not body.startswith(title):
+        desc = f"{title}：{body}" if len(title) <= 60 else body
+    desc = desc[:max(600, int(getattr(config, "TOPIC_MAX_MATERIAL_CHARS", 2200)))]
+
+    return {
+        "ok": True,
+        "topic": title or body[:30],
+        "materials": [{
+            "title": title or "用户粘贴的原文",
+            "desc": body,
+            "url": url,
+            "source": "用户粘贴原文",
+            "score": 999,
+        }],
+        "desc": desc,
+        "url": url,
+        "source": "用户粘贴原文",
+        "reason": "",
+    }
+
+
 def build_topic_item(researched: dict[str, Any], column: str) -> dict[str, Any]:
     """把检索结果组装成 pipeline.make_article 能吃的 topic_item。"""
     return {

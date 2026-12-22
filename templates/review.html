@@ -55,6 +55,13 @@
     input.topic-input { flex:1; min-width:160px; padding:9px 10px;
              border:1px solid var(--line); border-radius:8px; font-size:16px;
              background:#fff; min-height:42px; }
+    /* 粘贴原文框：贴正文写稿，素材 100% 对应给的内容，不靠联网搜 */
+    .topic-body-box { padding:2px 0 10px; }
+    .tb-hint { font-size:12px; color:var(--muted); line-height:1.6; margin-bottom:6px; }
+    textarea.topic-body { width:100%; box-sizing:border-box; padding:10px 12px;
+             border:1px solid var(--line); border-radius:8px; font-size:15px;
+             line-height:1.6; background:#fff; color:#111827; resize:vertical;
+             font-family:inherit; }
     .topic-status { font-size:13px; color:var(--muted); padding:6px 0 0; line-height:1.6; }
     .topic-status .ok { color:var(--ok); }
     .topic-status .err { color:var(--danger); }
@@ -652,18 +659,23 @@
         <span class="sub">篇</span>
         <button class="primary wide" id="genBtn" onclick="generate()">生成</button>
       </div>
-      <div class="toolrow">
-        <span class="lbl">话题投稿</span>
-        <input type="text" id="topicInput" class="topic-input" maxlength="120"
-               placeholder="填自己找到的新闻话题，如：黄仁勋 英伟达 回归"
-               aria-label="新闻话题">
-        <select id="topicColumn" title="稿件归入哪个栏目">
-          <option value="ai_news">AI早报</option>
-          <option value="ai_sidebiz">AI副业</option>
-        </select>
-        <button class="ok" id="topicBtn" onclick="submitTopic()">搜素材写稿</button>
-      </div>
-      <div class="topic-status" id="topicStatus" style="display:none"></div>
+  <div class="toolrow">
+    <span class="lbl">话题投稿</span>
+    <input type="text" id="topicInput" class="topic-input" maxlength="200"
+           placeholder="文章标题（贴正文时必填）；不贴正文可填话题关键词"
+           aria-label="文章标题或新闻话题">
+    <select id="topicColumn" title="稿件归入哪个栏目">
+      <option value="ai_news">AI早报</option>
+      <option value="ai_sidebiz">AI副业</option>
+    </select>
+    <button class="ok" id="topicBtn" onclick="submitTopic()">按原文写稿</button>
+  </div>
+  <div class="topic-body-box">
+    <div class="tb-hint">原文正文（推荐）：把文章正文粘进来，系统按这段原文改写扩写，绝不跑偏。填了正文就不会联网搜，标题填上面那栏。</div>
+    <textarea id="topicBody" class="topic-body" rows="5" maxlength="6000"
+              placeholder="在这里粘贴文章正文…（标题填上面；原文链接可留在正文末尾做来源）"></textarea>
+  </div>
+  <div class="topic-status" id="topicStatus" style="display:none"></div>
       <div class="toolrow">
         <span class="lbl">推送</span>
         <button class="ghost wide" id="notifyBtn" onclick="pushNotify()">推送待审稿到微信</button>
@@ -1242,7 +1254,7 @@ async function pollTopic(btn) {
       setTimeout(function () { pollTopic(btn); }, 2500);
       return;
     }
-    btn.disabled = false; btn.textContent = '搜素材写稿';
+    btn.disabled = false; btn.textContent = '按原文写稿';
     topicPolling = false;
     if (st.error) {
       showTopicStatus('<span class="err">✗ ' + st.error + '</span>');
@@ -1255,7 +1267,7 @@ async function pollTopic(btn) {
       showTopicStatus('（本次任务已结束）');
     }
   } catch (e) {
-    btn.disabled = false; btn.textContent = '搜素材写稿';
+    btn.disabled = false; btn.textContent = '按原文写稿';
     topicPolling = false;
     showTopicStatus('<span class="err">查询状态失败：' + e + '</span>');
   }
@@ -1263,13 +1275,23 @@ async function pollTopic(btn) {
 async function submitTopic() {
   const btn = document.getElementById('topicBtn');
   const topic = (document.getElementById('topicInput').value || '').trim();
+  const body = (document.getElementById('topicBody').value || '').trim();
   const column = document.getElementById('topicColumn').value;
-  if (!topic) { toast('请先填一个新闻话题'); return; }
+  if (!topic && !body) { toast('请填文章标题，或把正文粘贴到下面的框里'); return; }
   if (topicPolling) { toast('已有话题稿在写，请稍候'); return; }
-  btn.disabled = true; btn.textContent = '搜索中…';
-  showTopicStatus('🔍 已提交话题「' + topic + '」，正在联网找素材…');
+  // 填了链接却没贴正文：后端也会拦，这里先给人话提示，别白等
+  if (/^(https?:\/\/|www\.)/i.test(topic) && !body) {
+    toast('话题投稿不能直接填链接，请把正文粘到下面的框里');
+    showTopicStatus('<span class="err">✗ 不能直接填链接：服务器抓不到网页正文。请把文章标题填上面、正文粘到「原文正文」框。</span>');
+    return;
+  }
+  const fromBody = !!body;
+  btn.disabled = true; btn.textContent = fromBody ? '按原文写稿中…' : '搜索中…';
+  showTopicStatus(fromBody
+    ? '✍️ 已收到原文（' + body.length + ' 字），正在按原文改写扩写…'
+    : '🔍 已提交话题「' + topic + '」，正在联网找素材…');
   try {
-    const r = await api('/topic/generate', {topic: topic, column: column});
+    const r = await api('/topic/generate', {topic: topic, body: body, column: column});
     if (r.ok && r.started) {
       topicPolling = true;
       setTimeout(function () { pollTopic(btn); }, 1500);
