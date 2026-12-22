@@ -26,20 +26,20 @@ from flask import (
 )
 
 import config
-import analytics
-import publish_plan as publish_plan_mod
-import profile as profile_mod
-import content_calendar
-import cover as cover_mod
-import sticker_copy as sticker_copy_mod
-import topic_research
-import series as series_mod
-import wechat
-import publish as publish_mod
-import notify as notifier
-import toutiao_publish
-import baijia_publish
-from pipeline import (
+from core import analytics
+from core import publish_plan as publish_plan_mod
+from core import profile as profile_mod
+from core import content_calendar
+from core import cover as cover_mod
+from core import sticker_copy as sticker_copy_mod
+from core import topic_research
+from core import series as series_mod
+from publishers import wechat
+from publishers import publish as publish_mod
+from core import notify as notifier
+from publishers import toutiao_publish
+from publishers import baijia_publish
+from core.pipeline import (
     load_queue,
     save_queue,
     run as run_pipeline,
@@ -422,7 +422,7 @@ def _topic_worker(
 
         # 2. 复用 pipeline 的写稿链路（同一套真实性校验、结构自检、扩写）
         item = topic_research.build_topic_item(researched, column)
-        from pipeline import make_article, cleanup_queue, save_queue
+        from core.pipeline import make_article, cleanup_queue, save_queue
 
         article = make_article(item, demo)
         queue = load_queue()

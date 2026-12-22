@@ -60,6 +60,52 @@ set ZHIPU_API_KEY=你的密钥           # Windows 临时
 
 ---
 
+## 〇.5 项目结构（找文件先看这里）
+
+```
+auto-content/
+├── app.py                 # Web 审核后台入口（systemd 启动它，不要挪）
+├── config.py              # 全部配置与 .env 读取
+├── daily_job.py           # cron 每天 8:00 的入口（cron 命令不变）
+├── start.py               # 本地一键启动
+├── local_login.py         # 本地扫码登录，生成登录态文件
+├── core/                  # 核心层：选题、生成、分析、排期
+│   ├── paths.py           # 数据/模板路径的唯一基准
+│   ├── pipeline.py        # 写稿主流程（标题、去重、AI 调用）
+│   ├── analytics.py       # 阅读数据复盘
+│   ├── hot_topics.py      # 热榜抓取
+│   ├── topic_research.py  # 关键词/粘贴原文写稿
+│   ├── publish_plan.py    # 发布排期
+│   ├── content_calendar.py / profile.py / series.py
+│   └── cover.py / sticker_copy.py / notify.py
+├── publishers/            # 发布层：只生成草稿，不绕过平台接口
+│   ├── publish.py         # 微信公众号
+│   ├── wechat.py          # 微信排版转换
+│   └── toutiao_publish.py / toutiao_render.py / baijia_publish.py
+├── scripts/               # 一次性脚本与诊断工具
+├── templates/             # Jinja 模板（Flask 默认目录，保持在根目录）
+├── deploy/                # systemd / nginx / 部署脚本
+├── tests/                 # 冒烟自检（py -3 -m unittest discover -s tests -v）
+├── data/  output/         # 运行期数据，不入库
+└── README.md  DEPLOYED.md  requirements.txt  .env.example
+```
+
+**命令对照**（旧的 `python xxx.py` 大部分要加 `-m` 前缀）：
+
+| 用途 | 新命令 |
+| --- | --- |
+| 生成稿件 | `py -3 -m core.pipeline` |
+| 手动推送 | `py -3 -m core.notify` |
+| 热榜自检 | `py -3 -m core.hot_topics --health` |
+| 公众号自检 / 推草稿 | `py -3 -m publishers.publish --check` |
+| 补头图 | `py -3 -m core.cover --backfill` |
+| 审核后台 / 每日任务 | `py -3 app.py` / `py -3 daily_job.py`（**不变**，服务器cron/systemd 依赖） |
+
+> 数据文件仍在根目录 `data/`，没有跟着模块搬家——`core/paths.py` 统一锚定项目根，
+> 换机器、改工作目录都不会把队列写到 `core/data/` 里。
+
+---
+
 ## 一、先把边界说清楚（重要）
 
 这台服务器**不能**帮你做到的事，别抱幻想：
@@ -130,7 +176,7 @@ cd auto-content
 py -3 -m pip install -r requirements.txt
 
 # 2. 先跑 demo 模式（不需要 API key，验证全流程）
-py -3 pipeline.py --demo
+py -3 -m core.pipeline --demo
 
 # 3. 启动审核后台
 py -3 app.py
@@ -145,7 +191,7 @@ py -3 app.py
 
 1. 去 DeepSeek 开放平台申请 API key（充值 10 元能用很久）。
 2. 编辑 `config.py`：填入 `AI_API_KEY`，确认 `AI_BASE_URL` 和 `AI_MODEL`。
-3. 再跑一次：`py -3 pipeline.py`，这次是真实 AI 写的稿。
+3. 再跑一次：`py -3 -m core.pipeline`，这次是真实 AI 写的稿。
 4. 在 `config.py` 的 `TOPIC_SOURCES` 里配你的选题源（RSS 地址）。
 
 ---
@@ -250,7 +296,7 @@ py -3 app.py
 - [ ] 「复制成品」拿到的是纯文本（无 HTML 标签）
 - [ ] 「删除」能移除稿件
 - [ ] 服务器部署后：cron 日志 `data/cron.log` 有生成记录
-- [ ] `py -3 notify.py --demo` 能看到推送内容预览
+- [ ] `py -3 -m core.notify --demo` 能看到推送内容预览
 - [ ] 点「推送待审稿到微信」，手机能收到（需 SERVERCHAN_KEY）
 - [ ] 手机点推送里的链接，输入密码能打开审核页
 - [ ] 手机上能改稿、通过、一键复制
@@ -290,10 +336,10 @@ REVIEW_URL=https://你的域名/?pwd=你的密码
 
 ```bash
 # 本地预览推送内容（不真发）
-py -3 notify.py --demo
+py -3 -m core.notify --demo
 
 # 真推一条到微信（先填好 key）
-py -3 notify.py
+py -3 -m core.notify
 
 # 网页上点"推送待审稿到微信"按钮，效果一样
 ```

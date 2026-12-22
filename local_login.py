@@ -61,13 +61,13 @@ def main() -> None:
         sys.exit(1)
 
     if platform == "toutiao":
-        import toutiao_publish as m
+        from publishers import toutiao_publish as m
 
         Pub = m.ToutiaoPublisher
         url = f"{m.TT_BASE}/profile_v4/graphic/publish"
         logged_in = lambda p: "login" not in p.url and "passport" not in p.url  # noqa: E731
     else:
-        import baijia_publish as m
+        from publishers import baijia_publish as m
 
         Pub = m.BaijiaPublisher
         url = m.EDIT_URL

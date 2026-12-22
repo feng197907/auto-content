@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 DATA_PATH = ROOT / "data" / "analytics.json"
 
 # 标题公式标签，和 config.TITLE_VARIANTS_RULE 的三类一一对应
@@ -138,7 +138,7 @@ def word_grade(body: str) -> str:
     if not raw:
         return "未采集"
     try:
-        from pipeline import word_count
+        from core.pipeline import word_count
         n = word_count(body or "")
     except Exception:
         n = len(raw)

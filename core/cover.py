@@ -12,8 +12,8 @@
 5. 任何一步失败都返回 None，绝不影响「审核通过」主流程。
 
 命令行：
-    .venv/bin/python cover.py --backfill         # 给所有已通过但没头图的稿件补图
-    .venv/bin/python cover.py --prompt <稿件id>  # 只打印 prompt，不出图（不花钱，调试用）
+    .venv/bin/python -m core.cover --backfill         # 给所有已通过但没头图的稿件补图
+    .venv/bin/python -m core.cover --prompt <稿件id>  # 只打印 prompt，不出图（不花钱，调试用）
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import requests
 
 import config
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 COVER_DIR = ROOT / "data" / "covers"
 COVER_SIZE = "1808x768"  # 2.35:1，与公众号头图 900x383 同比例
 API_URL = "https://open.bigmodel.cn/api/paas/v4/images/generations"
@@ -208,7 +208,7 @@ def _visual_brief(article: dict[str, Any]) -> str:
     )
     try:
         # 延迟导入：cover 模块被 app.py 在启动时引入，放模块级会加重启动依赖
-        from pipeline import call_ai
+        from core.pipeline import call_ai
     except Exception as exc:  # noqa: BLE001 - 拿不到模型就走规则兜底
         print(f"[cover] 无法调用文本模型，改用规则：{exc}")
         return ""
@@ -322,7 +322,7 @@ def generate_cover(article: dict[str, Any], force: bool = False) -> str | None:
 
 def backfill(limit: int = 20) -> int:
     """给已通过但还没有头图的稿件补图，返回成功张数。"""
-    from pipeline import load_queue, save_queue
+    from core.pipeline import load_queue, save_queue
 
     queue = load_queue()
     done = 0
@@ -346,7 +346,7 @@ def backfill(limit: int = 20) -> int:
 
 def preview_prompt(article_id: str) -> None:
     """只打印这篇稿件会用的画面脚本与 prompt，不出图（不消耗生图额度）。"""
-    from pipeline import load_queue
+    from core.pipeline import load_queue
 
     article = next(
         (item for item in load_queue() if str(item.get("id")) == str(article_id)),
@@ -372,8 +372,8 @@ if __name__ == "__main__":
     elif "--prompt" in args:
         index = args.index("--prompt")
         if index + 1 >= len(args):
-            print("用法：python cover.py --prompt <稿件id>")
+            print("用法：python -m core.cover --prompt <稿件id>")
             raise SystemExit(1)
         preview_prompt(args[index + 1])
     else:
-        print("用法：python cover.py --backfill | --prompt <稿件id>")
+        print("用法：python -m core.cover --backfill | --prompt <稿件id>")

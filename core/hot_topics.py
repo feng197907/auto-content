@@ -1584,7 +1584,7 @@ def source_bias(source: str) -> float:
 #
 # 用一个第三方实例统一拿多平台热榜，省掉逐站适配。但它是自部署项目，公共实例
 # 常年不稳定，所以这里做成：默认关闭 + 多实例回退 + 字段宽容解析。
-# 想启用：先跑 `python hot_topics.py --check dailyhot` 确认能通，
+# 想启用：先跑 `python -m core.hot_topics --check dailyhot` 确认能通，
 # 再在 .env 里写 USE_DAILYHOT=1（或改 config.USE_DAILYHOT）。
 # ---------------------------------------------------------------------------
 
@@ -1754,4 +1754,4 @@ if __name__ == "__main__":
         else:
             print("DailyHot 不可用：所有实例都连不上，或返回结构不符。")
     else:
-        print("用法：python hot_topics.py --health | --check dailyhot")
+        print("用法：python -m core.hot_topics --health | --check dailyhot")

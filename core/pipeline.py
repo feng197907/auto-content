@@ -1,9 +1,9 @@
 """核心流水线：抓选题 -> AI 写初稿 -> 排版 -> 入队。
 
 用法：
-    py -3 pipeline.py          # 真实模式（需要 config.py 里填 API key）
-    py -3 pipeline.py --demo   # 演示模式（不需要 key，用内置样稿验证流程）
-    py -3 pipeline.py --count 3  # 指定本次生成数量
+    py -3 -m core.pipeline          # 真实模式（需要 config.py 里填 API key）
+    py -3 -m core.pipeline --demo   # 演示模式（不需要 key，用内置样稿验证流程）
+    py -3 -m core.pipeline --count 3  # 指定本次生成数量
 """
 
 from __future__ import annotations
@@ -22,10 +22,10 @@ import feedparser
 import requests
 
 import config
-import hot_topics
-import profile as profile_mod
+from core import hot_topics
+from core import profile as profile_mod
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 QUEUE_PATH = ROOT / config.QUEUE_FILE
 COLUMN_STATE_PATH = ROOT / config.COLUMN_STATE_FILE
 
@@ -865,7 +865,7 @@ def build_daily_quotas(now: datetime | None = None) -> dict[str, int]:
     # 让生成条数跟发布计划走（2026-12-03 默认开，PLAN_AWARE_QUOTAS=0 可回退）。
     # 传 today 保证和 github_column_due(now) 用同一天，跨日补跑不会两边错位。
     try:
-        import publish_plan
+        from core import publish_plan
         return publish_plan.quota_adjust(
             quotas, today=(now or datetime.now()).date()
         )
@@ -1645,7 +1645,7 @@ def _publish_plan_block(item: dict[str, Any] | None = None) -> str:
     prompt_override 也不经过 build_prompt，都不被"轻发/养号"规则误伤。
     """
     try:
-        import publish_plan
+        from core import publish_plan
         rule = publish_plan.writing_rule()
     except Exception:
         return ""
@@ -3157,7 +3157,7 @@ def optimize_article(
     # 这里按大纲重新拼回去，保证 AI 改写不破坏连载感（2026-11-30）
     if article.get("series_id"):
         try:
-            import series as series_mod
+            from core import series as series_mod
             new_body = series_mod.rebuild_series_body(new_body, article)
         except Exception as exc:  # noqa: BLE001 - 连载结构失败不影响重写本身
             print(f"  连载结构重建失败（保留重写正文）：{exc}")
@@ -3552,7 +3552,7 @@ def run(
         # 失败只记日志，不挡主流程；已有文案不覆盖（generate_copy 内部 force=False）。
         if getattr(config, "AUTO_STICKER_COPY", True):
             try:
-                import sticker_copy
+                from core import sticker_copy
                 sticker_copy.generate_copy(article)
             except Exception as exc:  # noqa: BLE001 - 贴图文案生成失败不影响成稿
                 print(f"  贴图文案自动生成失败（不影响成稿）：{exc}", flush=True)

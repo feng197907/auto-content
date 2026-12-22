@@ -98,7 +98,7 @@ crontab -l
 - 规则：待审核/已退回按 `created_at` 保留 **3 天**；已通过按 `approved_at` 保留 **30 天**（老数据退回 `updated_at`→`created_at`）；时间字段损坏则保守保留，绝不误删。
 - 配置项：`config.py` 的 `KEEP_PENDING_DAYS` / `KEEP_APPROVED_DAYS`，改完需重启服务。
 - `approved_at` 在稿件**首次切到 approved** 时写入；已通过后再次编辑不刷新；退回待审再重新通过会刷新起算点。
-- 触发时机：① 每天 8:00 daily_job → `pipeline.run()` 生成后自动清理；② 网页端一键生成同样触发；③ 手动 `cd /opt/auto-content && .venv/bin/python pipeline.py --cleanup` 只清理不生成。
+- 触发时机：① 每天 8:00 daily_job → `pipeline.run()` 生成后自动清理；② 网页端一键生成同样触发；③ 手动 `cd /opt/auto-content && .venv/bin/python -m core.pipeline --cleanup` 只清理不生成。
 - 边界已本地测试：3/30 天整保留、超一点即删、退回稿按 3 天、老数据回退时间、异常时间不误删——全部符合预期。生产首次执行删 0 篇（存量均为当天稿）。
 - 部署前已备份：`app.py/config.py/pipeline.py` 的 `.bak_cleanup` 副本 + `data/queue.json.bak_cleanup`，误删可恢复。
 
@@ -242,15 +242,15 @@ crontab -l
 ### 2) 选题源健康检查 + DailyHot 可选源（hot_topics.py）
 - 原计划用 DailyHotApi 替换手写抓取，**实测走不通**：公共实例 `api-hot.imsyy.top` 在本机 curl（代理 502 / 直连无出口）与 WebFetch 两条通道均不可达；36kr 全路径返回同一个 25KB 反爬拦截页。故不硬接。
 - 改为两件能落地的：
-  - `source_health()`：逐源探测 4 个热榜接口 + 6 个 RSS，输出状态/条数/耗时/错误。`python hot_topics.py --health`。**实测立刻发现真问题**：检查只数 `<item>`，把 Atom 格式（`<feed><entry>`）的博客园误判成挂了，已修，现 10/10 全通。
-  - `fetch_dailyhot()`：多实例按序回退 + 字段宽容解析（title/name/word、desc/description、url/mobileUrl）、失败返回空列表不抛异常。`config.USE_DAILYHOT` 默认 false；`pipeline.fetch_topic_items` 步骤 3 接入，开启且带摘要时补 20% 配额。验证命令 `python hot_topics.py --check dailyhot`。
+  - `source_health()`：逐源探测 4 个热榜接口 + 6 个 RSS，输出状态/条数/耗时/错误。`python -m core.hot_topics --health`。**实测立刻发现真问题**：检查只数 `<item>`，把 Atom 格式（`<feed><entry>`）的博客园误判成挂了，已修，现 10/10 全通。
+  - `fetch_dailyhot()`：多实例按序回退 + 字段宽容解析（title/name/word、desc/description、url/mobileUrl）、失败返回空列表不抛异常。`config.USE_DAILYHOT` 默认 false；`pipeline.fetch_topic_items` 步骤 3 接入，开启且带摘要时补 20% 配额。验证命令 `python -m core.hot_topics --check dailyhot`。
 
 ### 3) 微信草稿箱发布（publish.py，新增）
 - 解决「最后一步还得手动复制粘贴」。
 - `get_access_token()` 带本地缓存（`data/wechat_token.json`，按 appid 区分，提前 5 分钟过期）；`upload_thumb()` 把头图以 thumb 永久素材上传；`create_draft()` 调 `draft/add`，`json.dumps(ensure_ascii=False)` 否则中文进后台变 \uXXXX。
 - 错误码翻成人话（40001/40013/40164 IP 白名单/48001 未认证/45009 限额等），报错直接说怎么办。
 - `app.py` 新增 `POST /publish/<id>`：未配凭据 400、未通过审核 400、无头图 400，成功回写 `draft_id`/`draft_at`。审核页已通过卡片加绿色「推到草稿箱」按钮，未配凭据不渲染，无头图时禁用。
-- 自检：`python publish.py --check`（凭据 → token → 素材接口权限）。
+- 自检：`python -m publishers.publish --check`（凭据 → token → 素材接口权限）。
 - 离线验收 21 项全过（mock 微信接口，不真发请求）：token 缓存、封面上传 type=thumb、body 中文不转义、articles 结构、标题截断、3 个错误码翻译、完整链路、缺封面/缺凭据提示。
 
 ### 其他
@@ -315,7 +315,7 @@ crontab -l
 
 ### 5) 旧稿回填
 - 已有队列里的稿子是旧规则写的（10 篇，平均 920 字，最短 609 字），规则改了不会自动变。
-- 新增 `python pipeline.py --expand`（可带篇数 `--expand 3`）：只处理 pending 且字数不达标的，已通过/已发布不碰。
+- 新增 `python -m core.pipeline --expand`（可带篇数 `--expand 3`）：只处理 pending 且字数不达标的，已通过/已发布不碰。
 - 实测两篇最短的都被跳过——它们是 5 个小节的结构硬伤，扩写只会放大毛病。这种要"重写"（审核页的优化按钮）而不是拉长。
 
 ### 6) 验证
@@ -437,7 +437,7 @@ crontab -l
   1. 开发者平台取 AppID + 重置生成 AppSecret（只显示一次）；
   2. 同一页面「IP 白名单」加 82.157.4.72（保存后约 10 分钟生效）；
   3. 填 `/opt/auto-content/.env` 的 `WECHAT_APPID` / `WECHAT_SECRET`，`systemctl restart auto-content`，
-     跑 `.venv/bin/python publish.py --check` 看三项是否全绿。
+     跑 `.venv/bin/python -m publishers.publish --check` 看三项是否全绿。
 - 合规边界（2026-04 运营规范）：明确禁止用脚本/AI 全自动替代真人发布，处罚阶梯限流→删文→能力限制→封禁。
   本项目只做到"自动建草稿 + 人工审核 + 人工点发表"，正好在红线内。**不要**加 freepublish 自动发布。
 
@@ -536,8 +536,8 @@ crontab -l
 - 新旧对比：旧图紫蓝星云（与副业主题无关）→ 新图书桌工作场景（主题对得上）。
 
 ### 5) 调试与回填
-- `.venv/bin/python cover.py --prompt <稿件id>`：只打印脚本与 prompt，不出图、不花钱。
-- `.venv/bin/python cover.py --backfill`：给通过但没头图的稿件补图。
+- `.venv/bin/python -m core.cover --prompt <稿件id>`：只打印脚本与 prompt，不出图、不花钱。
+- `.venv/bin/python -m core.cover --backfill`：给通过但没头图的稿件补图。
 - 已有头图不会自动替换，需在审核页逐篇点「换一张」。
 
 ### 6) 换一张看不到变化（缓存坑，2026-11-20）
@@ -1260,7 +1260,7 @@ crontab -l
   路由 28→32。本地无平台账号，真实发码登录仍需服务器实测。
 - **服务器生效**：`cd /opt/auto-content && git pull && systemctl restart auto-content`。
   审核页展开「头条号/百家号」面板 → 填手机号点「发送验证码」→ 收到短信填码点「登录」。
-  百家号若登录失败，跑 `.venv/bin/python _diag_sms.py` 把 `BAIJIA_LANDING` 段贴给 AI 补选择器。
+  百家号若登录失败，跑 `.venv/bin/python -m scripts._diag_sms` 把 `BAIJIA_LANDING` 段贴给 AI 补选择器。
 
 ## 52. 修复「没找到获取验证码按钮」：登录页 JS 渲染慢，固定 sleep 扑空（2026-11-24）
 - **现象**：头条点发送验证码报「没找到『获取验证码』按钮」，但诊断脚本同样页面能看到该按钮。

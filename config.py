@@ -1187,7 +1187,7 @@ GITHUB_COLUMN_MIN_STARS = max(100, int(os.getenv("GITHUB_COLUMN_MIN_STARS", "100
 # 但公共实例常年不稳定：2026-11-19 实测 api-hot.imsyy.top 与本机代理均不可达，
 # 所以默认关闭，代码就绪但等验证通过再开。
 # 启用步骤：
-#   1. 在服务器上跑 `python hot_topics.py --check dailyhot` 看能不能通
+#   1. 在服务器上跑 `python -m core.hot_topics --check dailyhot` 看能不能通
 #   2. 通了就在 .env 里写 USE_DAILYHOT=1（或自建实例改 DAILYHOT_BASES）
 USE_DAILYHOT = os.getenv("USE_DAILYHOT", "0") == "1"
 

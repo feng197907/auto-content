@@ -14,7 +14,7 @@ import webbrowser
 from pathlib import Path
 
 import config
-from pipeline import load_queue, run
+from core.pipeline import load_queue, run
 
 ROOT = Path(__file__).resolve().parent
 

@@ -8,7 +8,7 @@
 剪贴板 text/html 的片段，粘贴到公众号后台即所见即所得。
 
 用法：
-    from wechat import to_wechat_html, to_plain_text
+    from publishers.wechat import to_wechat_html, to_plain_text
     html = to_wechat_html(article["body"])
 """
 

@@ -5,8 +5,8 @@
 星期三=12/16、星期二=12/15、星期一=12/14、星期日=12/13。
 
 用法（在服务器 /opt/auto-content 下）：
-    python3 backfill_analytics_20261218.py --dry-run   # 只打印，不写盘
-    python3 backfill_analytics_20261218.py             # 实际写入
+    python3 -m scripts.backfill_analytics_20261218 --dry-run   # 只打印，不写盘
+    python3 -m scripts.backfill_analytics_20261218             # 实际写入
 
 设计要点：
   - 每条用固定 article_id，重复运行是覆盖而不是追加，不会写重；
@@ -20,10 +20,10 @@ import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import analytics  # noqa: E402
+from core import analytics  # noqa: E402
 
 # (日期, 时间, 渠道, 标题, 阅读, 点赞, 分享, 品类, 来源)
 # 时间为空表示截图只显示了日期（12/09~12/12 那批）。

@@ -26,7 +26,7 @@ from typing import Any
 
 import config
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 DATA_PATH = ROOT / "data" / "profile.json"
 
 # 六维画像的键与中文说明，前端也按这个顺序展示
@@ -123,7 +123,7 @@ def sync_from_analytics() -> dict[str, Any]:
     import datetime
 
     try:
-        import analytics
+        from core import analytics
 
         summary = analytics.summarize()
     except Exception:

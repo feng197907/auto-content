@@ -21,7 +21,7 @@
   3. 稿件已审核通过、有标题和正文；头图可选。
 
 用法：
-    from baijia_publish import BaijiaPublisher
+    from publishers.baijia_publish import BaijiaPublisher
     pub = BaijiaPublisher()
     pub.start_login()        # 扫码登录（后台线程）
     pub.save_draft(article)  # 存草稿，返回 {ok, draft_url, message}
@@ -36,9 +36,9 @@ from pathlib import Path
 from typing import Any
 
 import config
-import toutiao_render
+from publishers import toutiao_render
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 
 # ---- 百家号常量：前端改版时只改这里 ----
 BJ_BASE = "https://baijiahao.baidu.com"

@@ -9,10 +9,12 @@
 """
 import sys
 
-sys.path.insert(0, "/opt/auto-content")
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from playwright.sync_api import sync_playwright
 
-import baijia_publish as bj
+from publishers import baijia_publish as bj
 
 
 def _brief(text, n=500):
@@ -92,7 +94,8 @@ def probe(pw, url, tag, wait_ms):
     ctx.close()
 
 
-with sync_playwright() as pw:
-    probe(pw, bj.LOGIN_URL, "BJ_DIRECT_LOGIN", 10000)
-    probe(pw, bj.EDIT_URL, "BJ_VIA_EDIT", 8000)
-print("DONE")
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        probe(pw, bj.LOGIN_URL, "BJ_DIRECT_LOGIN", 10000)
+        probe(pw, bj.EDIT_URL, "BJ_VIA_EDIT", 8000)
+    print("DONE")

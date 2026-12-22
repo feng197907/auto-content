@@ -7,8 +7,8 @@
     4. 推送内容带审核页链接，点开即可在手机上审核复制
 
 用法：
-    py -3 notify.py            # 推送当前待审稿到微信
-    py -3 notify.py --demo     # 不真发，只打印推送内容
+    py -3 -m core.notify            # 推送当前待审稿到微信
+    py -3 -m core.notify --demo     # 不真发，只打印推送内容
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ from typing import Any
 import requests
 
 import config
-from pipeline import load_queue
+from core.pipeline import load_queue
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 SERVERCHAN_URL = "https://sctapi.ftqq.com/{key}.send"
 
 

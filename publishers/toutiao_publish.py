@@ -18,7 +18,7 @@
   3. 稿件已审核通过、有标题和正文；头图可选（没有也能存草稿，只是无封面）。
 
 用法：
-    from toutiao_publish import ToutiaoPublisher
+    from publishers.toutiao_publish import ToutiaoPublisher
     pub = ToutiaoPublisher()
     pub.login_state()            # 是否已登录
     pub.start_login()            # 生成二维码（前端轮询扫码结果）
@@ -37,7 +37,7 @@ import requests
 
 import config
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 
 # ---- 头条接口常量：改版时只改这里（2026-09 实测快照）----
 TT_BASE = "https://mp.toutiao.com"
@@ -703,7 +703,7 @@ class ToutiaoPublisher:
             raise ToutiaoError(f"头条标题要求 2-30 字，当前 {len(title)} 字：{title}")
 
         from playwright.sync_api import sync_playwright
-        import toutiao_render
+        from publishers import toutiao_render
 
         with sync_playwright() as pw:
             ctx = self._launch(pw)

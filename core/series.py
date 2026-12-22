@@ -38,9 +38,9 @@ from pathlib import Path
 from typing import Any
 
 import config
-import topic_research
+from core import topic_research
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 SERIES_PATH = ROOT / config.SERIES_FILE
 
 _WEEK_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -150,7 +150,7 @@ def plan_series(theme: str, total: int | None = None) -> dict[str, Any]:
 
     返回 {"ok": bool, "series": dict|None, "error": str}
     """
-    from pipeline import call_ai
+    from core.pipeline import call_ai
 
     theme = (theme or "").strip() or "普通人能上手的AI副业工具"
     total = max(2, min(30, int(total or config.SERIES_TOTAL)))
@@ -212,7 +212,7 @@ def _episode_prompt(series: dict[str, Any], ep: dict[str, Any]) -> str:
     刻意复用副业栏的标题规则与数字规则，保证风格一致；
     只在前面叠加连载三段式（前情回顾 / 本期 / 下期预告）。
     """
-    import profile as profile_mod
+    from core import profile as profile_mod
 
     episodes = series.get("episodes", [])
     no = int(ep.get("no", 1))
@@ -376,7 +376,7 @@ def generate_episode(
             "episode_no": 0, "skipped": True,
         }
 
-    from pipeline import (
+    from core.pipeline import (
         call_ai, make_article, load_queue, save_queue, cleanup_queue,
         parse_response,
     )
@@ -469,7 +469,7 @@ def generate_episode(
     # 5.5 每篇强制配贴图文案（和 pipeline.run 保持一致，见 2026-11-30 复盘）
     if getattr(config, "AUTO_STICKER_COPY", True):
         try:
-            import sticker_copy
+            from core import sticker_copy
             sticker_copy.generate_copy(article)
         except Exception as exc:  # noqa: BLE001 - 贴图失败不影响成稿
             print(f"[series] 贴图文案生成失败（不影响成稿）：{exc}", flush=True)
@@ -595,7 +595,7 @@ if __name__ == "__main__":
             for e in r["series"]["episodes"]:
                 print(f"  第{e['no']}期 {e['topic']}｜{e['angle']}")
     elif action == "next":
-        # 可带期号：python series.py next 5 提前写第 5 期
+        # 可带期号：python -m core.series next 5 提前写第 5 期
         target = None
         for arg in sys.argv[2:]:
             if arg.isdigit():

@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 CUSTOM_PATH = ROOT / "data" / "holidays.json"
 
 # 固定公历节日。名称即提醒文案，简短。

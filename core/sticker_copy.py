@@ -10,7 +10,7 @@
     4) 点「换一条」才重新生成（force=True）。
 
 命令行：
-    .venv/bin/python sticker_copy.py --article <稿件id>
+    .venv/bin/python -m core.sticker_copy --article <稿件id>
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Any
 
 import config
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 COPY_DIR = ROOT / "data" / "sticker_copies"
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -87,7 +87,7 @@ def _has_topic_anchor(quote: str, article: dict[str, Any]) -> bool:
 def _compose_ai(article: dict[str, Any]) -> dict[str, str] | None:
     """让文本模型提炼金句/配文/标签；任一步不可用返回 None 走降级。"""
     try:
-        from pipeline import call_ai, classify_column
+        from core.pipeline import call_ai, classify_column
     except Exception as exc:  # noqa: BLE001 - 降级路径必须兜得住
         print(f"[sticker_copy] 无法调用文本模型，改用加粗句：{exc}")
         return None
@@ -224,9 +224,9 @@ if __name__ == "__main__":
     if "--article" in arguments:
         index = arguments.index("--article")
         if index + 1 >= len(arguments):
-            print("用法：python sticker_copy.py --article <稿件id>")
+            print("用法：python -m core.sticker_copy --article <稿件id>")
             raise SystemExit(1)
-        from pipeline import find_article, load_queue
+        from core.pipeline import find_article, load_queue
 
         article_id = arguments[index + 1]
         queue = load_queue()
@@ -237,4 +237,4 @@ if __name__ == "__main__":
         result = generate_copy(queue[position], force=True)
         print(result["text"] if result else "生成失败")
     else:
-        print("用法：python sticker_copy.py --article <稿件id>")
+        print("用法：python -m core.sticker_copy --article <稿件id>")

@@ -23,9 +23,9 @@
   3. 账号已完成管理员实名。个人号要的是实名，不是微信认证，别被提示带偏。
 
 用法：
-    python publish.py --check          # 自检：凭据配了没、token 能不能取
-    python publish.py --draft <id>     # 把队列里某篇推进草稿箱
-    from publish import publish_article
+    python -m publishers.publish --check          # 自检：凭据配了没、token 能不能取
+    python -m publishers.publish --draft <id>     # 把队列里某篇推进草稿箱
+    from publishers.publish import publish_article
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ import requests
 
 import config
 
-ROOT = Path(__file__).resolve().parent
+from core.paths import ROOT  # noqa: E402
 TOKEN_FILE = ROOT / "data" / "wechat_token.json"
 API = "https://api.weixin.qq.com/cgi-bin"
 
@@ -218,7 +218,7 @@ def publish_article(article: dict[str, Any]) -> dict[str, Any]:
 
     返回 {media_id, thumb_media_id, title}；任何一步失败抛 PublishError。
     """
-    import wechat
+    from publishers import wechat
 
     title = (article.get("title") or "").strip()
     body_html = wechat.to_wechat_html(article.get("body") or "")
@@ -321,7 +321,7 @@ if __name__ == "__main__":
         print()
         print("全部通过" if all(r[1] for r in results) else "有未通过的项，按上面的说明处理")
     elif "--draft" in sys.argv:
-        from pipeline import load_queue
+        from core.pipeline import load_queue
 
         target = sys.argv[sys.argv.index("--draft") + 1]
         queue = load_queue()
@@ -336,4 +336,4 @@ if __name__ == "__main__":
             print(f"失败：{exc}")
             raise SystemExit(1)
     else:
-        print("用法：python publish.py --check | --draft <稿件id>")
+        print("用法：python -m publishers.publish --check | --draft <稿件id>")

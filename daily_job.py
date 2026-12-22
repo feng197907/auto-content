@@ -16,8 +16,8 @@ from __future__ import annotations
 import argparse
 
 import config
-import notify as notifier
-from pipeline import build_daily_quotas, run as run_pipeline
+from core import notify as notifier
+from core.pipeline import build_daily_quotas, run as run_pipeline
 
 
 def daily(count: int | None = None, demo: bool = False) -> None:
@@ -50,7 +50,7 @@ def daily(count: int | None = None, demo: bool = False) -> None:
     # 临时 --count 补稿不动系列，避免打乱连载节奏。
     if count is None and getattr(config, "USE_SERIES", True):
         print(f"[1.5] 副业连载：生成 {getattr(config, 'SERIES_PER_DAY', 1)} 期")
-        import series as series_mod
+        from core import series as series_mod
         for _ in range(max(1, int(getattr(config, "SERIES_PER_DAY", 1)))):
             r = series_mod.generate_next(demo=demo)
             if r["ok"]:
@@ -64,7 +64,7 @@ def daily(count: int | None = None, demo: bool = False) -> None:
     print("[2/2] 推送待审稿到微信")
     publish_note = ""
     if getattr(config, "USE_PUBLISH_PLAN", True):
-        import publish_plan as publish_plan_mod
+        from core import publish_plan as publish_plan_mod
         publish_note = publish_plan_mod.push_note()
         if publish_note:
             print("  今日发布建议：" + publish_plan_mod.reminder())
