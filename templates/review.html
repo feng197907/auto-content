@@ -412,6 +412,16 @@
     <div class="stat"><div class="label">总稿件</div><div class="num">{{ counts.all }}</div></div>
   </div>
 
+  {% if publish_enabled %}
+  <!-- 今日发布计划：常驻在分区菜单上方，切到任何分区都能看到 -->
+  <div class="pp-today">
+    <div class="pp-hd">今日发布计划 · 按复盘数据排的节奏（生成量按排期走，发不发你定）</div>
+    <div class="pp-main">{{ publish_reminder }}</div>
+    {% if publish_writing %}<div class="pp-sub" style="color:#166534;">生成写法：{{ publish_writing }}</div>{% endif %}
+    <div class="pp-sub">每日生成量已按排期收紧（不再一天堆 3-6 条备稿）；发布仍是 1 条头条 + 1 条贴图次条。时段是行业通例，攒够复盘数据后会校准。</div>
+  </div>
+  {% endif %}
+
   <!-- 主分区菜单：把长页面拆成 5 个视图，点一下切换，不用一路下滑 -->
   <nav class="mainnav" role="tablist" aria-label="功能分区">
     <button type="button" role="tab" id="nav-review" data-go="review" aria-selected="true" aria-controls="pane-review">审核台<span class="nav-dot" id="navUnread" {% if not unread_count %}hidden{% endif %}>{{ unread_count }}</span></button>
@@ -422,12 +432,6 @@
   </nav>
 
   {% if publish_enabled %}
-  <div class="pp-today">
-    <div class="pp-hd">今日发布计划 · 按复盘数据排的节奏（生成量按排期走，发不发你定）</div>
-    <div class="pp-main">{{ publish_reminder }}</div>
-    {% if publish_writing %}<div class="pp-sub" style="color:#166534;">生成写法：{{ publish_writing }}</div>{% endif %}
-    <div class="pp-sub">每日生成量已按排期收紧（不再一天堆 3-6 条备稿）；发布仍是 1 条头条 + 1 条贴图次条。时段是行业通例，攒够复盘数据后会校准。</div>
-  </div>
   <details class="review-panel" id="publishPlanBox">
     <summary>本周发布节奏 · 黄金日放重点，低谷日养号</summary>
     <div class="rp-body">
@@ -1023,7 +1027,8 @@
 (function () {
   // 把现有板块按 id/class 归类到 5 个分区；不改原 HTML 结构，只打 data-pane 标记。
   const groups = {
-    cal:      ['.pp-today', '#publishPlanBox', '#calendarBox'],
+    // pp-today 已移到菜单上方常驻，不参与分区切换
+    cal:      ['#publishPlanBox', '#calendarBox'],
     data:     ['#analyticsBox'],
     settings: ['#profileBox', '#toutiaoBox'],
     tools:    ['#toolsBox', '#seriesBox'],
