@@ -663,7 +663,7 @@
     <span class="lbl">话题投稿</span>
     <input type="text" id="topicInput" class="topic-input" maxlength="200"
            placeholder="文章标题（贴正文时必填）；不贴正文可填话题关键词"
-           aria-label="文章标题或新闻话题">
+           aria-label="文章标题或新闻话题" oninput="syncTopicActionLabel()">
     <select id="topicColumn" title="稿件归入哪个栏目">
       <option value="ai_news">AI早报</option>
       <option value="ai_sidebiz">AI副业</option>
@@ -673,7 +673,8 @@
   <div class="topic-body-box">
     <div class="tb-hint">原文正文（推荐）：把文章正文粘进来，系统按这段原文改写扩写，绝不跑偏。填了正文就不会联网搜，标题填上面那栏。</div>
     <textarea id="topicBody" class="topic-body" rows="5" maxlength="6000"
-              placeholder="在这里粘贴文章正文…（标题填上面；原文链接可留在正文末尾做来源）"></textarea>
+              placeholder="在这里粘贴文章正文…（标题填上面；原文链接可留在正文末尾做来源）"
+              oninput="syncTopicActionLabel()"></textarea>
   </div>
   <div class="topic-status" id="topicStatus" style="display:none"></div>
       <div class="toolrow">
@@ -1099,6 +1100,8 @@
   // 每张卡片初始化平台字数提示（函数定义在下方，靠事件/AJAX 触发时已就绪，
   // 这里用 setTimeout 让脚本先解析完再跑）
   setTimeout(function () {
+    // 按钮文案按当前输入初始化：没贴正文时显示「搜素材写稿」，贴了才是「按原文写稿」
+    if (typeof syncTopicActionLabel === 'function') syncTopicActionLabel();
     document.querySelectorAll('[id^="plat-"]').forEach(function (sel) {
       const id = sel.id.replace(/^plat-/, '');
       if (typeof onPlatChange === 'function') onPlatChange(id);
@@ -1243,6 +1246,17 @@ function showTopicStatus(html) {
   box.innerHTML = html;
   box.style.display = 'block';
 }
+// 按钮文案跟着输入走：贴了正文=按原文写稿；只填关键词=搜素材写稿。
+// 上一轮改成固定「按原文写稿」后，关键词模式看着像走原文，容易误解。
+function topicActionLabel() {
+  const body = (document.getElementById('topicBody')?.value || '').trim();
+  return body ? '按原文写稿' : '搜素材写稿';
+}
+function syncTopicActionLabel() {
+  const btn = document.getElementById('topicBtn');
+  if (btn && !btn.disabled) btn.textContent = topicActionLabel();
+}
+
 async function pollTopic(btn) {
   try {
     const res = await fetch(withPwd('/topic/status'));
@@ -1254,7 +1268,7 @@ async function pollTopic(btn) {
       setTimeout(function () { pollTopic(btn); }, 2500);
       return;
     }
-    btn.disabled = false; btn.textContent = '按原文写稿';
+    btn.disabled = false; btn.textContent = topicActionLabel();
     topicPolling = false;
     if (st.error) {
       showTopicStatus('<span class="err">✗ ' + st.error + '</span>');
@@ -1267,7 +1281,7 @@ async function pollTopic(btn) {
       showTopicStatus('（本次任务已结束）');
     }
   } catch (e) {
-    btn.disabled = false; btn.textContent = '按原文写稿';
+    btn.disabled = false; btn.textContent = topicActionLabel();
     topicPolling = false;
     showTopicStatus('<span class="err">查询状态失败：' + e + '</span>');
   }
@@ -1300,12 +1314,12 @@ async function submitTopic() {
       showTopicStatus('🔍 已有话题稿在写，帮你盯着进度…');
       setTimeout(function () { pollTopic(btn); }, 1500);
     } else {
-      btn.disabled = false; btn.textContent = '搜素材写稿';
+      btn.disabled = false; btn.textContent = topicActionLabel();
       showTopicStatus('<span class="err">✗ ' + (r.error || '提交失败') + '</span>');
       toast(r.error || '提交失败');
     }
   } catch (e) {
-    btn.disabled = false; btn.textContent = '搜素材写稿';
+    btn.disabled = false; btn.textContent = topicActionLabel();
     showTopicStatus('<span class="err">✗ 提交失败：' + e + '</span>');
   }
 }
