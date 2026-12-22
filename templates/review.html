@@ -260,6 +260,23 @@
                             font-weight:400; margin-top:4px; }
     .title-opt button { flex:0 0 auto; min-height:38px; padding:6px 14px; font-size:13px; }
 
+    /* AI重写建议弹窗 */
+    .advice-chips { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 14px; }
+    .advice-chips button { min-height:34px; padding:6px 12px; font-size:13px;
+                           border:1px solid #c7d2fe; background:#f5f7ff; color:#3730a3;
+                           border-radius:999px; }
+    .advice-chips button.on { background:#e0e7ff; border-color:#818cf8; font-weight:600; }
+    .advice-field { display:flex; flex-direction:column; gap:6px; font-size:13px;
+                    color:var(--muted); }
+    .advice-field textarea { width:100%; min-height:130px; font-size:15px; line-height:1.6;
+                             padding:10px 12px; border:1px solid var(--line); border-radius:8px;
+                             resize:vertical; font-family:inherit; color:#111827; }
+    .advice-foot { display:flex; align-items:center; justify-content:flex-end; gap:10px;
+                   margin-top:14px; }
+    .advice-foot .hint { margin-right:auto; font-size:12px; color:var(--muted); }
+    .advice-foot .primary { background:#1d4ed8; color:#fff; border-color:#1d4ed8;
+                            font-weight:600; }
+
     /* 复制兜底弹窗 */
     .copy-tip { background:#fff8e6; border:1px solid #f5dfa8; color:#8a6100;
                 padding:10px 12px; border-radius:8px; font-size:13px; margin-bottom:12px; }
@@ -888,6 +905,37 @@
   </div>
 </div>
 
+<!-- AI重写建议弹窗：重写前可补充要求，留空则按原规则重写 -->
+<div class="modal" id="adviceModal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <b>AI 重写 · 补充建议</b>
+      <button onclick="closeAdviceModal()">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="copy-tip" id="adviceTitle"></div>
+      <div class="advice-chips" id="adviceChips">
+        <button type="button" onclick="addAdvice(this)">开头更抓人</button>
+        <button type="button" onclick="addAdvice(this)">多加能直接用的操作步骤</button>
+        <button type="button" onclick="addAdvice(this)">标题带具体数字/专名</button>
+        <button type="button" onclick="addAdvice(this)">语气更口语，少用套话</button>
+        <button type="button" onclick="addAdvice(this)">篇幅再短一点</button>
+        <button type="button" onclick="addAdvice(this)">结尾行动清单更具体</button>
+      </div>
+      <label class="advice-field">
+        你的建议（可留空，留空就按原来的规则重写）
+        <textarea id="adviceInput" maxlength="500" oninput="updateAdviceCount()"
+                  placeholder="例如：开头先讲读者会损失什么；中间加一个能马上照做的检查步骤；标题别超过 20 字……"></textarea>
+      </label>
+      <div class="advice-foot">
+        <span class="hint" id="adviceCount">0/500</span>
+        <button type="button" onclick="closeAdviceModal()">取消</button>
+        <button type="button" class="primary" id="adviceGo" onclick="confirmAdvice()">开始重写</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 发布后数据录入弹窗 -->
 <div class="modal" id="recordModal">
   <div class="modal-box">
@@ -1401,16 +1449,64 @@ async function saveAnd(id, status) {
   }
 }
 
-// AI优化：基于原稿真实素材重写，覆盖当前稿件（保持已通过状态）。
-// 会覆盖手改的标题正文，故二次确认；调用期间禁用按钮防重复提交。
-async function aiOptimize(id) {
-  if (!confirm('AI 将基于这篇的原始素材重写一版，覆盖当前标题和正文（仍保持已通过）。确定继续？')) return;
+/* ---- AI优化：先填建议，再重写覆盖当前稿件（保持已通过状态） ---- */
+// 点按钮不再直接重写，而是弹窗让用户补充要求；留空则按原来规则重写。
+let pendingAdviceId = '';
+function aiOptimize(id) {
+  const titleEl = document.getElementById('title-' + id);
+  const title = titleEl ? titleEl.value : '';
+  pendingAdviceId = id;
+  document.getElementById('adviceTitle').textContent =
+    '当前标题：' + title + '（重写会覆盖标题和正文，仍保持已通过）';
+  const input = document.getElementById('adviceInput');
+  input.value = '';
+  document.querySelectorAll('#adviceChips button').forEach(function (b) {
+    b.classList.remove('on');
+  });
+  updateAdviceCount();
+  document.getElementById('adviceModal').classList.add('show');
+  setTimeout(function () { input.focus(); }, 60);
+}
+function closeAdviceModal() {
+  document.getElementById('adviceModal').classList.remove('show');
+  pendingAdviceId = '';
+}
+function updateAdviceCount() {
+  const input = document.getElementById('adviceInput');
+  const el = document.getElementById('adviceCount');
+  if (input && el) el.textContent = input.value.length + '/500';
+}
+// 快捷标签可点选/取消，选中态追加到建议末尾，用分号分隔
+function addAdvice(btn) {
+  const input = document.getElementById('adviceInput');
+  const text = btn.textContent.trim();
+  const parts = input.value.split('；').filter(function (x) { return x.trim(); });
+  const at = parts.indexOf(text);
+  if (at >= 0) {
+    parts.splice(at, 1);
+    btn.classList.remove('on');
+  } else {
+    if (parts.join('；').length + text.length + 1 > 500) { toast('建议最多 500 字'); return; }
+    parts.push(text);
+    btn.classList.add('on');
+  }
+  input.value = parts.join('；');
+  updateAdviceCount();
+}
+function confirmAdvice() {
+  const id = pendingAdviceId;
+  const advice = document.getElementById('adviceInput').value.trim();
+  closeAdviceModal();
+  if (id) doOptimize(id, advice);
+}
+// 真正的重写调用：期间禁用按钮防重复提交，失败时原稿不动
+async function doOptimize(id, advice) {
   const btn = document.getElementById('opt-' + id);
   const oldText = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'AI 重写中，请稍候…'; }
   toast('AI 正在重写，通常几秒到几十秒');
   try {
-    const r = await api('/optimize', {id: id});
+    const r = await api('/optimize', {id: id, advice: advice});
     if (r.ok) {
       toast('已重写：「' + (r.title || '').slice(0, 18) + '」');
       setTimeout(() => location.reload(), 900);
@@ -1423,6 +1519,15 @@ async function aiOptimize(id) {
     if (btn) { btn.disabled = false; btn.textContent = oldText; }
   }
 }
+// 点遮罩关闭 / ESC 关闭，和其他弹窗习惯一致
+document.getElementById('adviceModal').addEventListener('click', function (e) {
+  if (e.target === this) closeAdviceModal();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && document.getElementById('adviceModal').classList.contains('show')) {
+    closeAdviceModal();
+  }
+});
 
 /* ---- 换标题：AI 出 3 个候选，人挑一个才写回 ---- */
 const TITLE_FORMULAS = ['具体信息点', '反差 / 反常识', '利益直给'];

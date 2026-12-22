@@ -636,12 +636,22 @@ def optimize() -> Any:
     article_id = data.get("id", "")
     if not article_id:
         return jsonify({"ok": False, "error": "缺少稿件 id"}), 400
+    # 用户在审核页手填的重写建议（可留空）；只影响风格/结构/侧重点，不覆盖真实性红线
+    advice = data.get("advice", "")
 
     if not generate_lock.acquire(blocking=False):
         return jsonify({"ok": False, "error": "正在生成或优化中，请稍候"}), 409
 
     try:
-        updated = optimize_article(article_id)
+        updated = optimize_article(article_id, advice=advice)
+    except Exception as exc:
+        # 和 /retitle 同理：任何异常都必须返回 JSON，否则 Flask 吐 500 HTML，
+        # 前端解析会报看不懂的 "Unexpected token '<'"。
+        print(f"  /optimize 异常：{exc}")
+        return jsonify({
+            "ok": False,
+            "error": "重写时服务内部出错，原稿未改动，请稍后重试",
+        })
     finally:
         generate_lock.release()
 

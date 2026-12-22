@@ -1711,8 +1711,24 @@ def build_prompt(item: dict[str, Any]) -> str:
     )
 
 
+def _clean_user_advice(advice: Any) -> str:
+    """清洗用户在审核页填写的重写建议。
+
+    防一段随手粘贴的长文本把提示词撑爆：限总长 500 字、限 10 行、
+    去空行和控制字符。返回空串表示没有建议。
+    """
+    if not advice:
+        return ""
+    text = str(advice).replace("\r\n", "\n").replace("\r", "\n")[:500]
+    text = "".join(ch for ch in text if ch == "\n" or ch >= " ")
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()][:10]
+    return "\n".join(ln if ln.startswith("·") else f"· {ln}" for ln in lines)
+
+
 def build_optimize_prompt(
-    article: dict[str, Any], issues: list[str] | None = None
+    article: dict[str, Any],
+    issues: list[str] | None = None,
+    advice: str = "",
 ) -> str:
     """基于稿件里保存的真实素材，构建"重写优化"提示词。
 
@@ -1722,6 +1738,9 @@ def build_optimize_prompt(
     issues：上一版的代码自检问题清单。原稿有什么毛病必须明说，否则模型
     只会在旧稿基础上换措辞，同样的病照犯（2026-11-20 实测：同一句话被当成
     三个小节的结论句，不提它就再犯一次）。
+
+    advice：用户在审核页手填的重写建议，以最高优先级区块注入提示词。
+    只管风格/结构/侧重点/篇幅，不允许覆盖真实性红线。
     """
     topic = article.get("topic") or article.get("title", "")
     desc = (article.get("desc") or "").strip()
@@ -1810,6 +1829,14 @@ def build_optimize_prompt(
             + "\n特别是：每个小节的加粗首句必须是**这一节自己的结论**，"
             "不许把同一句话换个地方反复当结论用。\n\n"
             if issues
+            else ""
+        )
+        + (
+            "【用户本次指定的修改建议（最高优先级，必须逐条落实）】\n"
+            + advice
+            + "\n以上建议只调整风格、结构、侧重点和篇幅；前面写的真实性红线"
+            "不因此放宽。建议若与真实性红线冲突，以真实性红线为准。\n\n"
+            if advice
             else ""
         )
         + "自检四问（写完自己过一遍）：\n"
@@ -2995,7 +3022,7 @@ def make_article(
 
 
 def optimize_article(
-    article_id: str, max_retry: int = 1
+    article_id: str, max_retry: int = 1, advice: str = ""
 ) -> dict[str, Any] | None:
     """基于原稿真实素材，用大模型重写一篇，覆盖当前稿件。
 
@@ -3003,6 +3030,7 @@ def optimize_article(
     - 只在"重写结果确实更好"时才写回：AI 失败、或结构硬伤没修掉，一律返回 None，
       原稿毫发无损
     - 成功返回更新后的稿件字典，供接口回显新标题/正文
+    - advice：用户在审核页填的重写建议，按最高优先级注入提示词，但不覆盖真实性红线
 
     为什么要卡结构再覆盖（2026-11-20 血的教训）：
     原来只要 AI 返回就写回。实测一次重写，模型输出通篇没有小标题（整段铺陈），
@@ -3019,6 +3047,8 @@ def optimize_article(
         return None
 
     article = queue[index]
+    # 用户手填的重写建议清洗一次再用，避免长文本撑爆提示词
+    advice_text = _clean_user_advice(advice)
     # 先给旧稿做一次自检，把毛病明说给模型——不提的话它只在旧稿上换措辞，同样的病再犯一遍
     desc = (article.get("desc") or "").strip()
     min_words = config.ARTICLE_MIN_WORDS[material_grade(desc)]
@@ -3033,7 +3063,7 @@ def optimize_article(
 
     new_title, new_body = article.get("title", ""), article.get("body", "")
     for attempt in range(max_retry + 1):
-        raw = call_ai(build_optimize_prompt(article, issues))
+        raw = call_ai(build_optimize_prompt(article, issues, advice=advice_text))
         if raw is None:
             # AI 失败/限流：不写回，原稿保持不变
             print("  重写失败（模型不可用），保留原稿")
