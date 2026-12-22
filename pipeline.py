@@ -601,24 +601,59 @@ def title_has_hollow_quantity(text: str) -> bool:
     return has_number
 
 
+def title_has_signal_cliche(text: str) -> bool:
+    """标题是不是「给普通人的 N 个信号」这类套公式的套路标题。
+
+    2026-12-22 用户反馈：系统生成的《OpenAI叫停AI集体婚礼，做副业的人该看懂3个信号》
+    很恶心，人家原标题《AI忙着"结婚生女"，把人类交代的工作推迟了，OpenAI紧急叫停》
+    多吸引人。这类"N个信号"标题没有画面、没有悬念，命中即打回。
+    """
+    return any(
+        re.search(p, text)
+        for p in getattr(config, "NEWS_TITLE_SIGNAL_CLICHE", ())
+    )
+
+
+def title_has_story_hook(text: str) -> bool:
+    """标题有没有叙事张力：引号里的反常细节 / 转折冲突 / 反常动作。
+
+    这类标题本身就是钩子，不需要"信号/账/落点词"也该放行——
+    它靠画面和悬念抓人，比硬塞落点词更强（用户 2026-12-22 实测偏好）。
+    """
+    hooks = getattr(config, "NEWS_TITLE_STORY_HOOKS", ())
+    for h in hooks:
+        # 正则型（引号匹配）用 search，普通词用 in
+        if any(c in h for c in "[](){}*+?|^$\\"):
+            if re.search(h, text):
+                return True
+        elif h in text:
+            return True
+    return False
+
+
 def title_needs_rewrite(title: str) -> bool:
     """标题是否该打回重写。
 
-    按优先级六级判断（2026-12-18 加第 2 级）：
+    按优先级判断（2026-12-22 加第 2 级信号套路）：
       1. 超过 TITLE_MAX_CHARS → 打回。信息流会折叠过长标题的后半句；
          2026-12-21 起阈值放宽到 26 字，为的是容纳「主体+设问钩子+落点」；
          超过 26 字仍打回，因为那种长度折叠后钩子就看不见了；
-      2. 空壳量词（加 3 个杠杆 / 这两类活）→ 打回。必须早于硬锚点判定，
-         否则「OpenAI + 数字 3」会骗过下一级直接放行；
-      3. 有硬锚点（数字 / 公司产品人物名）→ 放行；
-      4. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是）→ 打回；
-      5. 有具体物（显卡 / 价格 / 工资…）→ 放行；
-      6. 什么都没有 → 看 NEWS_TITLE_REQUIRE_CONCRETE，默认打回。
+      2. 信号套路（给普通人的 N 个信号 / 该看懂 3 个信号）→ 打回。
+         2026-12-22 用户明确不要再出现这类套公式标题，必须早于硬锚点判定，
+         否则「3 个信号」里的数字会骗过下一级直接放行；
+      3. 空壳量词（加 3 个杠杆 / 这两类活）→ 打回。同样早于硬锚点；
+      4. 有硬锚点（数字 / 公司产品人物名）→ 放行；
+      5. 命中抽象句式（说明一件事 / 对……的影响 / 到底是不是）→ 打回；
+      6. 有叙事张力（引号细节 / 转折冲突 / 反常动作）→ 放行；
+      7. 有具体物（显卡 / 价格 / 工资…）→ 放行；
+      8. 什么都没有 → 看 NEWS_TITLE_REQUIRE_CONCRETE，默认打回。
     """
     text = strip_title_prefix(str(title or "")).strip()
     if not text:
         return True
     if len(text) > getattr(config, "TITLE_MAX_CHARS", 18):
+        return True
+    if title_has_signal_cliche(text):
         return True
     if title_has_hollow_quantity(text):
         return True
@@ -627,6 +662,8 @@ def title_needs_rewrite(title: str) -> bool:
     patterns = getattr(config, "NEWS_TITLE_ABSTRACT_PATTERNS", ())
     if any(re.search(p, text) for p in patterns):
         return True
+    if title_has_story_hook(text):
+        return False
     if title_has_concrete_object(text):
         return False
     return bool(getattr(config, "NEWS_TITLE_REQUIRE_CONCRETE", True))
@@ -643,10 +680,12 @@ def title_quality_score(title: str) -> int:
       硬锚点（数字 / 公司人名）+3   —— 11 月数据里带锚点的标题阅读最高
       具体物（显卡 / 账单 / 工资）+2
       落点词（你的 / 普通人 / 该不该）+2 —— 决定读者觉不觉得「跟我有关」
+      叙事张力（引号细节 / 转折冲突）+3 —— 2026-12-22 用户实测比落点词更抓人
       16-30 字 +2，短于 16 字 -1
       命中抽象句式 -3
       命中空转词（发生变化 / 带来影响）-2
       空壳量词（3 个杠杆 / 两类活）-4
+      信号套路（给普通人的 N 个信号）-5 —— 用户明确不要再出现
     """
     text = strip_title_prefix(str(title or "")).strip()
     if not text:
@@ -658,6 +697,8 @@ def title_quality_score(title: str) -> int:
         score += 2
     if any(w in text for w in getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", ())):
         score += 2
+    if title_has_story_hook(text):
+        score += 3
     length = len(text)
     if 16 <= length <= 30:
         score += 2
@@ -669,6 +710,8 @@ def title_quality_score(title: str) -> int:
         score -= 2
     if title_has_hollow_quantity(text):
         score -= 4
+    if title_has_signal_cliche(text):
+        score -= 5
     return score
 
 
@@ -1780,8 +1823,10 @@ def build_optimize_prompt(
             "后半句给出路（路子/算账/路径/门槛），不许写成劝退结论\n"
             if is_sidebiz
             else (
-                "1. 标题按早报的算账/实战公式重拟：前半句保留新闻主体，"
-                "后半句必须给普通人的落点（信号/影响/账/动作），不许写成纯播报\n"
+                "1. 标题重拟：把新闻里最有画面感的反常细节讲出来，用引号突出、"
+                "用却/竟/结果做转折制造悬念（例：AI忙着\"结婚生女\"，把工作推迟了，OpenAI紧急叫停）。"
+                "严禁「给普通人的N个信号」「该看懂3个信号」这类套公式句式；"
+                "也不许写成纯播报。标题里保留 AI 主体词。\n"
                 if is_news
                 else "1. 标题比旧稿更抓人但不夸张，20 字以内\n"
             )
@@ -2349,8 +2394,11 @@ def structure_issues(
     # 标题：过长会在分享卡片被截断，诱导词既降权又掉信任
     if title:
         clean_title = strip_tags(title).strip()
-        if len(clean_title) > 22:
-            issues.append(f"标题 {len(clean_title)} 字，超过 22 字会被截断")
+        # 阈值跟 TITLE_MAX_CHARS 走（2026-12-22 修正：旧代码写死 22，
+        # 而 TITLE_MAX_CHARS 早已放宽到 30，导致 28 字叙事标题被误报重写）
+        title_limit = getattr(config, "TITLE_MAX_CHARS", 26)
+        if len(clean_title) > title_limit:
+            issues.append(f"标题 {len(clean_title)} 字，超过 {title_limit} 字会被截断")
         if any(w in clean_title for w in ("揭秘", "震惊", "速看", "炸裂", "马上删", "惊呆")):
             issues.append("标题带了诱导词")
         # 纯英文标题拦截（2026-11-30）：GitHub 当日涨星等固定槽位，提示词层
@@ -2368,9 +2416,14 @@ def structure_issues(
             probe = clean_title
             for empty_word in getattr(config, "NEWS_PRACTICAL_EMPTY_LANDING", []):
                 probe = probe.replace(empty_word, "")
+            # 2026-12-22 用户反馈：不要「给普通人的N个信号」这类套公式标题
+            if title_has_signal_cliche(clean_title):
+                issues.append("标题用了「N个信号/该看懂N个」这类套公式句式，没有画面和悬念，改成就新闻本身的反常细节")
             landing = getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", [])
-            if landing and not any(w in probe for w in landing):
-                issues.append("早报标题是纯新闻播报，缺对普通人的落点（信号/影响/账/动作）")
+            # 叙事张力（引号细节/转折冲突）可替代落点词：原标题靠画面和悬念抓人
+            if (landing and not any(w in probe for w in landing)
+                    and not title_has_story_hook(clean_title)):
+                issues.append("早报标题既没画面/冲突/悬念，也没对普通人的落点（影响/账/动作），太空")
             # 2026-11-29 用户反馈：账号定位 AI，标题却像招投标/社会新闻。
             # 落点词不能替代主体词——「普通人投标前该看懂的3个信号」有落点但没 AI，
             # 读者看不出这是 AI 栏目。命中不到 AI 主体词就打回重写。
@@ -3270,13 +3323,18 @@ def _parse_title_candidates(
                 nums = [x for x in nums if x != n]
         if nums and not all(n in material_nums for n in nums):
             continue
-        # 早报换标题同样不许退回纯播报，也不许丢掉 AI 主体
+        # 早报换标题同样不许退回纯播报/信号套路，也不许丢掉 AI 主体
         if column == "ai_news" and getattr(config, "NEWS_PRACTICAL_MODE", True):
+            # 2026-12-22：信号套路候选直接丢弃
+            if title_has_signal_cliche(line):
+                continue
             probe = line
             for empty_word in getattr(config, "NEWS_PRACTICAL_EMPTY_LANDING", []):
                 probe = probe.replace(empty_word, "")
             landing = getattr(config, "NEWS_PRACTICAL_LANDING_WORDS", [])
-            if landing and not any(w in probe for w in landing):
+            # 叙事张力可替代落点词
+            if (landing and not any(w in probe for w in landing)
+                    and not title_has_story_hook(line)):
                 continue
             ai_words = getattr(config, "NEWS_PRACTICAL_AI_SUBJECT_WORDS", [])
             if ai_words and not any(w in line for w in ai_words):
