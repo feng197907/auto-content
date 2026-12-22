@@ -71,6 +71,18 @@ generate_state: dict[str, Any] = {
     "column": "all",   # 本次生成的目标栏目，前端可显示
 }
 
+# AI 重写（单篇）的独立进度状态：和批量生成/话题投稿分开，互不覆盖。
+# /optimize 也改成异步秒回 + 轮询：同步调 AI 会被 nginx 60s 超时掐成 504，
+# 浏览器以为失败但服务端其实还在写，用户重复点又撞锁。
+optimize_state: dict[str, Any] = {
+    "running": False,
+    "article_id": "",
+    "title": "",
+    "error": "",
+    "stage": "",
+    "started_at": "",
+}
+
 # 话题投稿的独立进度状态：和批量生成的 generate_state 分开，
 # 两边互不覆盖（用户可能同时点了批量生成和话题投稿）。锁仍共用 generate_lock，
 # 因为两者最终都写同一个队列，必须串行，避免丢稿。
@@ -626,11 +638,47 @@ def series_archive() -> Any:
     return jsonify({"ok": True})
 
 
+def _optimize_worker(article_id: str, advice: str) -> None:
+    """后台线程：跑 AI 重写，把结果/错误写回 optimize_state，结束释放锁。
+
+    持锁贯穿全程（前端再点会收到 409），异常也写回状态，前端轮询能看到具体错误，
+    不再靠 nginx 504 猜。这和 _generate_worker 是同一套模式。
+    """
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+
+    optimize_state.update({
+        "running": True, "article_id": article_id, "title": "",
+        "error": "", "stage": "正在读取原稿",
+        "started_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    try:
+        optimize_state["stage"] = "AI 正在重写，通常几十秒"
+        updated = optimize_article(article_id, advice=advice)
+        if updated is None:
+            optimize_state["error"] = "AI 暂时不可用，或重写没通过结构校验，原稿未改动"
+        else:
+            optimize_state["title"] = updated.get("title", "")
+            optimize_state["stage"] = "重写完成"
+    except Exception as exc:  # noqa: BLE001 - 后台线程不能把服务打挂
+        optimize_state["error"] = f"{type(exc).__name__}: {exc}"
+        optimize_state["stage"] = "出错了"
+        print(f"[optimize] 线程异常: {exc}", flush=True)
+        import traceback
+        traceback.print_exc()
+    finally:
+        optimize_state["running"] = False
+        generate_lock.release()
+
+
 @app.route("/optimize", methods=["POST"])
 def optimize() -> Any:
-    """AI优化：基于原稿真实素材重写，覆盖当前稿件（保持已通过状态）。
+    """AI优化：提交秒回，后台线程重写，前端轮询 /optimize/status。
 
-    与生成共用锁，避免并发写队列；AI 失败时原稿不变。
+    改成异步的原因：同步调 AI 会被 nginx 60s 代理超时掐成 504（2026-12-22 实测），
+    浏览器以为失败但服务端其实还在写。异步后请求秒回，彻底绕开网关超时。
     """
     data = request.get_json(silent=True) or {}
     article_id = data.get("id", "")
@@ -640,32 +688,22 @@ def optimize() -> Any:
     advice = data.get("advice", "")
 
     if not generate_lock.acquire(blocking=False):
-        return jsonify({"ok": False, "error": "正在生成或优化中，请稍候"}), 409
-
-    try:
-        updated = optimize_article(article_id, advice=advice)
-    except Exception as exc:
-        # 和 /retitle 同理：任何异常都必须返回 JSON，否则 Flask 吐 500 HTML，
-        # 前端解析会报看不懂的 "Unexpected token '<'"。
-        print(f"  /optimize 异常：{exc}")
         return jsonify({
             "ok": False,
-            "error": "重写时服务内部出错，原稿未改动，请稍后重试",
-        })
-    finally:
-        generate_lock.release()
+            "error": "正在生成或优化中，请稍候",
+            "state": dict(optimize_state),
+        }), 409
 
-    if updated is None:
-        return jsonify({
-            "ok": False,
-            "error": "优化失败：稿件不存在，或 AI 暂时不可用（限流/无 key），请稍后重试",
-        })
-    return jsonify({
-        "ok": True,
-        "id": updated["id"],
-        "title": updated["title"],
-        "body": updated["body"],
-    })
+    threading.Thread(
+        target=_optimize_worker, args=(article_id, advice), daemon=True
+    ).start()
+    return jsonify({"ok": True, "started": True, "id": article_id})
+
+
+@app.route("/optimize/status")
+def optimize_status() -> Any:
+    """前端轮询：返回单篇重写进度。页面刷新后也能重新读到当前状态。"""
+    return jsonify(dict(optimize_state))
 
 
 @app.route("/retitle", methods=["POST"])

@@ -1383,20 +1383,46 @@ async function writeEpisode(no) {
     showSeriesStatus('<span class="err">✗ 提交失败：' + e + '</span>');
   }
 }
-// 连载稿重写：走通用 AI 优化，后端会按大纲补回前情回顾/下期预告，连载结构不丢。
+// 连载稿重写：走通用 AI 优化（异步），后端按大纲补回前情回顾/下期预告，连载结构不丢。
 async function rewriteEpisode(id, no) {
   if (!confirm('AI 重写第 ' + no + ' 期？前情回顾和下期预告会自动保留，正文按原素材重写。')) return;
-  toast('AI 正在重写第 ' + no + ' 期…');
+  if (optPolling) { toast('已有重写任务在进行中'); return; }
+  toast('服务器已开始重写第 ' + no + ' 期，完成后自动刷新');
   try {
-    const r = await api('/optimize', {id: id});
-    if (r.ok) {
-      toast('第 ' + no + ' 期已重写，连载结构已保留');
-      setTimeout(function () { location.reload(); }, 900);
+    const r = await api('/optimize', {id: id, advice: ''});
+    if (r.ok && r.started) {
+      optPolling = true;
+      setTimeout(function () { pollSeriesOptimize(id, no); }, 1500);
+    } else if (r.state && r.state.running) {
+      optPolling = true;
+      toast('已有重写任务在进行中，帮你盯着进度');
+      setTimeout(function () { pollSeriesOptimize(id, no); }, 1500);
     } else {
       toast(r.error || '重写失败，原稿未改动');
     }
   } catch (e) {
     toast('重写失败：' + e + '（原稿未改动）');
+  }
+}
+// 连载重写轮询：复用 /optimize/status，成功提示带期号
+async function pollSeriesOptimize(id, no) {
+  try {
+    const res = await fetch(withPwd('/optimize/status'));
+    const st = await readJson(res);
+    if (st.running) {
+      setTimeout(function () { pollSeriesOptimize(id, no); }, 2500);
+      return;
+    }
+    optPolling = false;
+    if (st.error) {
+      toast('第 ' + no + ' 期重写失败：' + st.error);
+    } else {
+      toast('第 ' + no + ' 期已重写，连载结构已保留');
+      setTimeout(function () { location.reload(); }, 900);
+    }
+  } catch (e) {
+    optPolling = false;
+    toast('查询重写状态失败：' + e);
   }
 }
 async function archiveSeries() {
@@ -1504,24 +1530,65 @@ function confirmAdvice() {
   closeAdviceModal();
   if (id) doOptimize(id, advice);
 }
-// 真正的重写调用：期间禁用按钮防重复提交，失败时原稿不动
-async function doOptimize(id, advice) {
+// 真正的重写调用：提交秒回，后台线程重写，轮询状态直到完成。
+// 改成异步是因为同步调 AI 会被 nginx 60s 超时掐成 504（浏览器以为失败，服务端还在写）。
+let optPolling = false;
+function optElapsed(st) {
+  let txt = st.stage || 'AI 重写中';
+  if (st.started_at) {
+    const sec = Math.max(0, Math.floor((Date.now() - new Date(st.started_at).getTime()) / 1000));
+    txt += ' · ' + Math.floor(sec / 60) + '分' + String(sec % 60).padStart(2, '0') + '秒';
+  }
+  return txt;
+}
+async function pollOptimize(id) {
   const btn = document.getElementById('opt-' + id);
-  const oldText = btn ? btn.textContent : '';
-  if (btn) { btn.disabled = true; btn.textContent = 'AI 重写中，请稍候…'; }
-  toast('AI 正在重写，通常几秒到几十秒');
   try {
-    const r = await api('/optimize', {id: id, advice: advice});
-    if (r.ok) {
-      toast('已重写：「' + (r.title || '').slice(0, 18) + '」');
-      setTimeout(() => location.reload(), 900);
-    } else {
-      toast(r.error || '优化失败，原稿未改动');
-      if (btn) { btn.disabled = false; btn.textContent = oldText; }
+    const res = await fetch(withPwd('/optimize/status'));
+    const st = await readJson(res);
+    if (st.running) {
+      if (btn) btn.textContent = optElapsed(st);
+      setTimeout(function () { pollOptimize(id); }, 2500);
+      return;
+    }
+    // 这一轮结束：按钮复原，按结果提示
+    if (btn) { btn.disabled = false; btn.textContent = oldOptLabel(id); }
+    optPolling = false;
+    if (st.error) {
+      toast('重写失败：' + st.error);
+    } else if (st.title) {
+      toast('已重写：「' + st.title.slice(0, 18) + '」');
+      setTimeout(function () { location.reload(); }, 900);
     }
   } catch (e) {
-    toast('优化失败：' + e + '（原稿未改动）');
-    if (btn) { btn.disabled = false; btn.textContent = oldText; }
+    if (btn) { btn.disabled = false; btn.textContent = oldOptLabel(id); }
+    optPolling = false;
+    toast('查询重写状态失败：' + e);
+  }
+}
+// 按钮原始文字固定，重载回退用；避免依赖被改过的 DOM 文本
+function oldOptLabel() { return '✦ AI优化 · 重写本篇'; }
+async function doOptimize(id, advice) {
+  const btn = document.getElementById('opt-' + id);
+  if (btn) { btn.disabled = true; btn.textContent = 'AI 重写中，正在提交…'; }
+  if (optPolling) { toast('已有重写任务在进行中'); return; }
+  toast('服务器已开始重写，完成后自动刷新（可离开页面）');
+  try {
+    const r = await api('/optimize', {id: id, advice: advice});
+    if (r.ok && r.started) {
+      optPolling = true;
+      setTimeout(function () { pollOptimize(id); }, 1500);
+    } else if (r.state && r.state.running) {
+      optPolling = true;
+      toast('已有重写任务在进行中，帮你盯着进度');
+      setTimeout(function () { pollOptimize(id); }, 1500);
+    } else {
+      toast(r.error || '重写失败，原稿未改动');
+      if (btn) { btn.disabled = false; btn.textContent = oldOptLabel(); }
+    }
+  } catch (e) {
+    toast('提交重写失败：' + e + '（原稿未改动）');
+    if (btn) { btn.disabled = false; btn.textContent = oldOptLabel(); }
   }
 }
 // 点遮罩关闭 / ESC 关闭，和其他弹窗习惯一致
