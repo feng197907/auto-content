@@ -85,7 +85,6 @@ auto-content/
 ├── scripts/               # 一次性脚本与诊断工具
 ├── templates/             # Jinja 模板（Flask 默认目录，保持在根目录）
 ├── deploy/                # systemd / nginx / 部署脚本
-├── tests/                 # 冒烟自检（py -3 -m unittest discover -s tests -v）
 ├── data/  output/         # 运行期数据，不入库
 └── README.md  DEPLOYED.md  requirements.txt  .env.example
 ```

@@ -852,6 +852,8 @@
               id="opt-{{ a.id }}" onclick="aiOptimize('{{ a.id }}')">✦ AI优化 · 重写本篇</button>
       <button class="act-full" style="background:#fff7ed;color:#c2410c;border-color:#fed7aa;font-weight:600"
               id="rt-{{ a.id }}" onclick="retitle('{{ a.id }}')">换标题 · 出 3 个备选</button>
+      {# 已通过列表也要能保存手动改过的标题/正文，否则推草稿时后端读到的还是旧标题 #}
+      <button class="act-full" id="save-{{ a.id }}" onclick="saveApproved('{{ a.id }}')">保存修改</button>
       {% else %}
       <button class="ok act-main" onclick="saveAnd('{{ a.id }}','approved')">保存并通过</button>
       {% endif %}
@@ -1516,6 +1518,20 @@ async function saveAnd(id, status) {
   }
 }
 
+/* 已通过列表里手动改标题/正文后的保存入口（不刷新页面，避免打断操作） */
+async function saveApproved(id) {
+  const btn = document.getElementById('save-' + id);
+  if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+  try {
+    const r = await api('/update', payload(id));
+    toast(r.ok ? '已保存修改，推草稿会用新标题' : (r.error || '保存失败'));
+  } catch (e) {
+    toast('保存失败：' + e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '保存修改'; }
+  }
+}
+
 /* ---- AI优化：先填建议，再重写覆盖当前稿件（保持已通过状态） ---- */
 // 点按钮不再直接重写，而是弹窗让用户补充要求；留空则按原来规则重写。
 let pendingAdviceId = '';
@@ -1985,8 +2001,16 @@ async function pushDraft(id) {
 
   const old = btn ? btn.textContent : '推到草稿箱';
   if (btn) { btn.disabled = true; btn.textContent = '推送中…'; }
-  toast('正在上传封面并创建草稿，约 5 秒');
+  toast('正在保存修改并创建草稿，约 5 秒');
   try {
+    // 已通过列表里手动改过标题/正文但没点「保存修改」时，先落盘再推草稿，
+    // 否则 /publish 从队列读到的仍是旧标题，公众号端看到的标题不会变。
+    const saved = await api('/update', payload(id));
+    if (!saved.ok) {
+      toast('保存修改失败：' + (saved.error || '未知错误'));
+      if (btn) { btn.disabled = false; btn.textContent = old; }
+      return;
+    }
     const r = await api('/publish/' + id, {});
     if (r.ok) {
       toast('已进草稿箱，去公众号后台看看');

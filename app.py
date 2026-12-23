@@ -987,6 +987,7 @@ def publish_draft(article_id: str) -> Any:
                      "并把服务器 IP 加到后台 IP 白名单，然后重启服务",
         }), 400
 
+    data = request.get_json(silent=True) or {}
     queue = load_queue()
     index = find_article(queue, article_id)
     if index == -1:
@@ -994,6 +995,17 @@ def publish_draft(article_id: str) -> Any:
 
     if queue[index].get("status") != "approved":
         return jsonify({"ok": False, "error": "先审核通过再推草稿箱"}), 400
+
+    # 兼容「改完标题直接推草稿」：请求体带最新 title/body 时先落盘，
+    # 保证公众号草稿和队列里的标题一致，刷新页面也不会退回旧标题。
+    changed = False
+    for field in ("title", "body"):
+        if field in data and isinstance(data[field], str):
+            queue[index][field] = data[field]
+            changed = True
+    if changed:
+        queue[index]["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_queue(queue)
 
     try:
         result = publish_mod.publish_article(queue[index])
