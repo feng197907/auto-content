@@ -167,6 +167,7 @@
     .badge { display:inline-block; padding:2px 8px; border-radius:5px; font-size:11px; white-space:nowrap; }
     .src-hot { background:#faece7; color:var(--warn); }
     .src-lib { background:#eef2f7; color:#475569; }
+    .gen-time { background:#f1f5f9; color:#475569; }  /* 生成时间：灰底，不与状态/栏目混淆 */
     .col-github { background:#0f172a; color:#f8fafc; }  /* GitHub 专栏：深色徽标 */
     .col-ai_news { background:#dbeafe; color:#1e40af; }   /* AI早报：蓝 */
     .col-ai_sidebiz { background:#fef3c7; color:#92400e; }/* AI副业：琥珀 */
@@ -789,6 +790,9 @@
       <span class="badge fmt-warn" title="{{ fmt.issues | selectattr('level', 'equalto', 'warn') | map(attribute='message') | join('｜') }}">排版 {{ fmt.warns }} 处提醒</span>
       {% else %}
       <span class="badge fmt-ok" title="内联样式完整，粘到公众号不会掉格式">排版 OK</span>
+      {% endif %}
+      {% if a.created_at %}
+      <span class="badge gen-time" title="生成时间：{{ a.created_at }}">生成 {{ a.created_at[:16].replace('T', ' ') }}</span>
       {% endif %}
       {% if a.url %}
       <span class="src-line">原文：<a class="source-link" href="{{ a.url }}" target="_blank" rel="noopener">点开核对</a></span>
