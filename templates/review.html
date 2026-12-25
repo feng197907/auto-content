@@ -187,9 +187,15 @@
     .source-link { color:#2563eb; text-decoration:none; word-break:break-all; font-size:11px; }
     .src-line { width:100%; margin-top:2px; }
 
-    input.title { width:100%; font-size:16px; font-weight:600; padding:10px;
-                  border:1px solid var(--line); border-radius:8px; margin-bottom:8px;
+    .title-row { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch; margin-bottom:8px; }
+    input.title { flex:1 1 220px; min-width:0; font-size:16px; font-weight:600; padding:10px;
+                  border:1px solid var(--line); border-radius:8px;
                   background:#fff; }
+    .retitle-btn { flex:0 0 auto; white-space:nowrap; padding:0 14px; min-height:42px;
+                   font-size:13px; font-weight:600; cursor:pointer;
+                   background:#fff7ed; color:#c2410c; border:1px solid #fed7aa; border-radius:8px; }
+    .retitle-btn:hover:not(:disabled) { background:#ffedd5; }
+    .retitle-btn:disabled { opacity:.6; cursor:wait; }
     .field-lbl { font-size:11px; color:var(--muted); margin:2px 0 4px; }
     textarea { width:100%; min-height:130px; font-size:16px; line-height:1.6;
                padding:10px; border:1px solid var(--line); border-radius:8px;
@@ -798,7 +804,13 @@
       <span class="src-line">原文：<a class="source-link" href="{{ a.url }}" target="_blank" rel="noopener">点开核对</a></span>
       {% endif %}
     </div>
-    <input class="title" id="title-{{ a.id }}" value="{{ a.title }}" aria-label="标题">
+    <div class="title-row">
+      <input class="title" id="title-{{ a.id }}" value="{{ a.title }}" aria-label="标题">
+      {% if a.status == 'approved' %}
+      <button type="button" class="retitle-btn" id="rt-{{ a.id }}"
+              onclick="retitle('{{ a.id }}')" title="AI 按 3 种思路出备选标题，挑一个才写回">↻ 换标题 · 3 备选</button>
+      {% endif %}
+    </div>
     <div class="field-lbl">正文（可直接修改）</div>
     <textarea id="body-{{ a.id }}" aria-label="正文">{{ a.body }}</textarea>
 
@@ -854,8 +866,6 @@
       {# 已通过列表：主按钮改为 AI 优化，基于原素材重写覆盖当前稿件 #}
       <button class="act-main" style="background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:600"
               id="opt-{{ a.id }}" onclick="aiOptimize('{{ a.id }}')">✦ AI优化 · 重写本篇</button>
-      <button class="act-full" style="background:#fff7ed;color:#c2410c;border-color:#fed7aa;font-weight:600"
-              id="rt-{{ a.id }}" onclick="retitle('{{ a.id }}')">换标题 · 出 3 个备选</button>
       {# 已通过列表也要能保存手动改过的标题/正文，否则推草稿时后端读到的还是旧标题 #}
       <button class="act-full" id="save-{{ a.id }}" onclick="saveApproved('{{ a.id }}')">保存修改</button>
       {% else %}
@@ -1696,7 +1706,7 @@ async function retitle(id) {
   } catch (e) {
     document.getElementById('titleTip').textContent = '换标题失败：' + e;
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '换标题 · 出 3 个备选'; }
+    if (btn) { btn.disabled = false; btn.textContent = '↻ 换标题 · 3 备选'; }
   }
 }
 async function applyTitle(id, title, btn) {
