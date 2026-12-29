@@ -531,7 +531,7 @@ def _series_plan_worker(theme: str, total: int) -> None:
         "episode_no": 0, "started_at": now, "heartbeat": now,
     })
     try:
-        r = series_mod.plan_series(theme, total)
+        r = series_mod.plan_series(theme, total, notify=_series_set_stage)
         if r["ok"]:
             _series_set_stage(f"已规划 {len(r['series']['episodes'])} 期，可开始生成")
         else:
@@ -559,7 +559,7 @@ def _series_extend_worker(count: int) -> None:
         "started_at": now, "heartbeat": now,
     })
     try:
-        r = series_mod.extend_series(count)
+        r = series_mod.extend_series(count, notify=_series_set_stage)
         if r["ok"]:
             _series_set_stage(f"已新增 {r['appended']} 期大纲，可继续写稿")
         else:

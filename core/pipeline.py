@@ -1467,18 +1467,29 @@ def fetch_topic_items(limit: int) -> list[dict[str, Any]]:
     return items[:limit]
 
 
-def _call_model(prompt: str, target: dict[str, str]) -> tuple[str | None, str]:
+def _call_model(
+    prompt: str,
+    target: dict[str, str],
+    timeout: int | None = None,
+    max_tokens: int | None = None,
+    temperature: float = 0.8,
+) -> tuple[str | None, str]:
     """调单个模型，返回 (内容, 状态)。状态: ok / ratelimit / error。
 
     target 是 dict（provider/base_url/model/api_key），不是一个模型名字符串：
     跨平台兜底时智谱和 DeepSeek 的地址、key 都不一样，
     只传模型名会把 deepseek-flash 发到智谱的接口上去，必 400。
+
+    timeout/max_tokens/temperature 可选：大纲这类短任务用更短的限时和
+    token 上限，避免一次请求挂几分钟；不传则用默认 AI_TIMEOUT。
     """
     payload: dict[str, Any] = {
         "model": target["model"],
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.8,
+        "temperature": temperature,
     }
+    if max_tokens:
+        payload["max_tokens"] = int(max_tokens)
     # 智谱 4.7 与 DeepSeek V4.1 都默认开深度思考（更慢、更费 token，
     # 思考内容还可能混进正文）。写稿用不上推理，默认显式关掉；
     # .env 里 AI_THINKING=1 可恢复默认行为。
@@ -1496,7 +1507,7 @@ def _call_model(prompt: str, target: dict[str, str]) -> tuple[str | None, str]:
                 "Content-Type": "application/json",
             },
             json=payload,
-            timeout=getattr(config, "AI_TIMEOUT", 240),
+            timeout=timeout or getattr(config, "AI_TIMEOUT", 240),
         )
         if response.status_code == 429:
             return None, "ratelimit"
@@ -1510,31 +1521,57 @@ def _call_model(prompt: str, target: dict[str, str]) -> tuple[str | None, str]:
         return None, "error"
 
 
-def call_ai(prompt: str) -> str | None:
+def call_ai(
+    prompt: str,
+    *,
+    timeout: int | None = None,
+    max_tokens: int | None = None,
+    temperature: float = 0.8,
+    on_status: Any = None,
+) -> str | None:
     """按 config.ai_targets() 的顺序调用：主模型 → 兜底模型，全失败返回 None。
 
     兜底顺序由 .env 决定：
       AI_FALLBACK_PROVIDER=deepseek → 4.7 挂了换 DeepSeek（付费但稳）
       不配 → 退回同平台的 glm-4-flash（免费但会写出设问标题）
     限流和报错都会切换——免费档的 429 和偶发 500 都算"这家现在不能用"。
+
+    timeout/max_tokens/temperature：可选，短任务（大纲）用来缩短等待。
+    on_status：可选回调，接收一句中文状态（供审核页显示"换模型重试"）。
     """
     targets = config.ai_targets()
     if not targets:
         return None
 
+    def _note(message: str) -> None:
+        if on_status:
+            try:
+                on_status(message)
+            except Exception:  # noqa: BLE001 - 状态回调不能打断调用
+                pass
+
     for index, target in enumerate(targets):
-        content, status = _call_model(prompt, target)
-        if status == "ok":
+        content, status = _call_model(
+            prompt, target, timeout=timeout, max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        if status == "ok" and content and content.strip():
             if index:
                 print(f"  已切到兜底模型 {target['model']} 出稿")
+                _note(f"已切换到备用模型 {target['model']}")
             return content
 
+        # 200 但正文为空（例如思考模式吞掉输出）也按失败处理，继续换模型
+        reason = "限流" if status == "ratelimit" else (
+            "返回空内容" if status == "ok" else "调用失败或超时"
+        )
         nxt = targets[index + 1] if index + 1 < len(targets) else None
         if not nxt:
-            print(f"  {target['model']} {'限流' if status == 'ratelimit' else '调用失败'}，无可用兜底")
+            print(f"  {target['model']} {reason}，无可用兜底")
+            _note(f"{target['model']} {reason}")
             continue
-        reason = "限流" if status == "ratelimit" else "调用失败"
         print(f"  {target['model']} {reason} → 换 {nxt['provider']}/{nxt['model']}")
+        _note(f"{target['model']} {reason}，切换备用模型重试")
     return None
 
 

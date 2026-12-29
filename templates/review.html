@@ -1370,6 +1370,9 @@ async function pollSeries() {
       if (task.action === 'next' && secs >= 180) {
         html += '<br><span style="color:var(--muted)">模型响应慢或触发重写时会久一点；稿子入队后面板会自动刷新，不用重复点</span>';
       }
+      if (task.action === 'extend' && secs >= 75) {
+        html += '<br><span style="color:var(--muted)">模型响应慢，正在切换备用模型或重试；单次限时 50 秒，最多约 3 分钟会给出结果，不用重复点</span>';
+      }
       showSeriesStatus(html);
       setTimeout(pollSeries, 2500);
       return;
@@ -1444,7 +1447,7 @@ async function genSeriesExtend() {
   if (!count || count < 1 || count > 10) { toast('续写期数请填 1-10'); return; }
   const btn = document.getElementById('seriesExtendBtn');
   if (btn) { btn.disabled = true; btn.textContent = '规划中…'; }
-  showSeriesStatus('⏳ 正在让 AI 续写后续 ' + count + ' 期大纲（约十几秒）…');
+  showSeriesStatus('⏳ 正在让 AI 续写后续 ' + count + ' 期大纲（约 30 秒，模型慢时最多约 3 分钟）…');
   try {
     const r = await api('/series/extend', {count: count});
     if (r.ok && r.started) {

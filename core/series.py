@@ -122,21 +122,35 @@ def save_plan(plan: dict[str, Any]) -> None:
 
 
 def _parse_outline(raw: str, total: int) -> list[dict[str, str]]:
-    """解析 AI 大纲：每行「工具名 | 角度 | 钩子」。容错处理少列/多列/编号。"""
+    """解析 AI 大纲：每行「工具名 | 角度 | 钩子」。
+
+    模型经常不守格式：用中文全角「｜」当分隔符、带编号、带表头、
+    包一层 markdown 代码块，甚至把两列用冒号挤在一起。这里统一归一化后再拆，
+    尽量把有效期数捞出来，不要因为一个分隔符就判定"格式不对"。
+    """
     episodes: list[dict[str, str]] = []
-    for line in (raw or "").strip().splitlines():
+    text = (raw or "").replace("｜", "|").replace("∣", "|")
+    for line in text.splitlines():
         line = line.strip()
-        if not line:
+        if not line or line.startswith("```"):
             continue
-        # 去掉行首的 "1." "1、" "第1期：" 等编号
-        line = line.lstrip("•-* ").strip()
-        import re
-        line = re.sub(r"^(第?\s*\d+\s*[期.、]?\s*[:：]?)", "", line).strip()
-        parts = [p.strip() for p in line.split("|")]
+        line = line.strip("`*_ ")
+        # 去掉 markdown 表格分隔线 / 表头
+        if re.fullmatch(r"[\s|:\-]+", line):
+            continue
+        if ("工具名" in line or "本期角度" in line or "下期钩子" in line) and "|" in line:
+            continue
+        # 去掉行首的 "|" 表格边框、"1." "1、" "第1期：" "- " 等编号/列表符
+        line = line.strip("|").strip().lstrip("•-* ").strip()
+        no_prefix = r"^(?:第\s*)?\d+\s*(?:[期.、)）]\s*[:：]?|[:：]|\s)\s*"
+        line = re.sub(no_prefix, "", line).strip()
+        parts = [p.strip(" \t\"“”'‘’|") for p in line.split("|")]
+        parts = [p for p in parts if p]
         if len(parts) < 2:
             continue
-        topic = parts[0]
-        angle = parts[1] if len(parts) > 1 else "怎么上手、要花多少钱"
+        topic = re.sub(no_prefix, "", parts[0]).strip()
+        topic = re.sub(r"^(?:主题|工具名?|路子)\s*[:：]\s*", "", topic).strip()
+        angle = re.sub(r"^(?:角度|本期角度)\s*[:：]\s*", "", parts[1]).strip()
         hook = parts[2] if len(parts) > 2 else "下期接着扒另一个路子"
         if not topic:
             continue
@@ -146,36 +160,51 @@ def _parse_outline(raw: str, total: int) -> list[dict[str, str]]:
     return episodes
 
 
-def plan_series(theme: str, total: int | None = None) -> dict[str, Any]:
+def plan_series(
+    theme: str, total: int | None = None, notify: Any = None
+) -> dict[str, Any]:
     """调 AI 一次规划整个系列的大纲，写入计划文件。
 
+    notify：可选进度回调（接收中文阶段说明），供审核页显示"在干嘛"。
     返回 {"ok": bool, "series": dict|None, "error": str}
     """
     from core.pipeline import call_ai
 
+    def _say(message: str) -> None:
+        if notify:
+            try:
+                notify(message)
+            except Exception:  # noqa: BLE001 - 进度反馈不能打断规划
+                pass
+
     theme = (theme or "").strip() or "普通人能上手的AI副业工具"
     total = max(2, min(30, int(total or config.SERIES_TOTAL)))
     prompt = config.SERIES_PLAN_PROMPT.format(total=total, theme=theme)
-    # 限流重试：主模型撞限流窗口时退避再试（plan 一天只做一次，值得多等几秒）
-    raw = None
-    for attempt in range(3):
-        raw = call_ai(prompt)
+    # 大纲输出很短：用较短的单次超时（默认 60s）+ 有限重试，
+    # 避免主模型卡住时把页面挂住十几分钟（2026-12-29 用户反馈"规划中一直不出"）。
+    attempts = max(1, int(getattr(config, "SERIES_OUTLINE_ATTEMPTS", 2)))
+    timeout = int(getattr(config, "OUTLINE_AI_TIMEOUT", 60))
+    episodes: list[dict[str, str]] = []
+    last_err = "AI 调用超时或失败"
+    for attempt in range(attempts):
+        _say(f"AI 正在规划 {total} 期大纲（第 {attempt + 1}/{attempts} 次）")
+        raw = call_ai(
+            prompt, timeout=timeout, max_tokens=1200, temperature=0.5,
+            on_status=_say,
+        )
         if raw:
-            break
-        if attempt < 2:
+            episodes = _parse_outline(raw, total)
+            if len(episodes) >= 2:
+                break
+            last_err = "AI 返回的大纲格式不对"
+        if attempt < attempts - 1:
+            _say(f"{last_err}，马上重试")
             import time
-            time.sleep(4 * (attempt + 1))
-    if not raw:
-        return {
-            "ok": False, "series": None,
-            "error": "AI 规划失败（模型限流或兜底未配置），请稍后重试",
-        }
-
-    episodes = _parse_outline(raw, total)
+            time.sleep(1)
     if len(episodes) < 2:
         return {
             "ok": False, "series": None,
-            "error": "AI 返回的大纲格式不对，没解析出足够的期数，请重试",
+            "error": f"AI 规划大纲失败（{last_err}），请稍后重试",
         }
 
     series = {
@@ -212,14 +241,22 @@ def _norm_topic(text: str) -> str:
     return re.sub(r"[\s，,。.、：:（）()「」『』\[\]\"'“”‘’!！?？]", "", str(text or "")).lower()
 
 
-def extend_series(count: int | None = None) -> dict[str, Any]:
+def extend_series(count: int | None = None, notify: Any = None) -> dict[str, Any]:
     """手动为当前系列续写后续几期大纲（2026-12-29 用户需求）。
 
     原「规划系列」一次性定死全部期数，写完就没了。这里顺着已有大纲和
     上一期钩子，让 AI 再补 N 期追加到末尾；已完成稿和已有期号都不动。
+    notify：可选进度回调（接收中文阶段说明），供审核页显示"在干嘛"。
     返回 {"ok": bool, "appended": int, "series": dict|None, "error": str}
     """
     from core.pipeline import call_ai
+
+    def _say(message: str) -> None:
+        if notify:
+            try:
+                notify(message)
+            except Exception:  # noqa: BLE001 - 进度反馈不能打断续写
+                pass
 
     plan = load_plan()
     series = plan.get("current")
@@ -236,8 +273,9 @@ def extend_series(count: int | None = None) -> dict[str, Any]:
 
     existing_count = len(episodes)
     max_no = max(int(e.get("no", 0)) for e in episodes)
+    # 已有大纲也用 ASCII 竖线列表，避免模型照抄成全角「｜」导致解析失败
     existing_lines = "\n".join(
-        f"{e.get('no')}. {e.get('topic', '')}｜{e.get('angle', '')}" for e in episodes
+        f"{e.get('no')}. {e.get('topic', '')} | {e.get('angle', '')}" for e in episodes
     )
     last_ep = max(episodes, key=lambda e: int(e.get("no", 0)))
     last_hook = str(last_ep.get("hook", "") or "").strip() or "（无）"
@@ -250,21 +288,35 @@ def extend_series(count: int | None = None) -> dict[str, Any]:
         last_hook=last_hook,
     )
 
-    # 限流重试：和规划系列一样最多试 3 次，退避等待
-    raw = None
-    for attempt in range(3):
-        raw = call_ai(prompt)
-        if raw:
-            break
-        if attempt < 2:
-            import time
-            time.sleep(4 * (attempt + 1))
-    if not raw:
-        return {"ok": False, "appended": 0, "series": series,
-                "error": "AI 规划后续大纲失败（模型限流或兜底未配置），请稍后重试"}
-
-    parsed = _parse_outline(raw, count)
+    # 短超时 + 有限重试：大纲只有几行，单次最多等 OUTLINE_AI_TIMEOUT 秒；
+    # 主模型超时就切兜底模型/重试一轮，整体控制在 2~4 分钟内必有结果，
+    # 不会再像以前那样 240s × 3 轮卡在"规划中"十几分钟。
+    attempts = max(1, int(getattr(config, "SERIES_OUTLINE_ATTEMPTS", 2)))
+    timeout = int(getattr(config, "OUTLINE_AI_TIMEOUT", 60))
     seen = {_norm_topic(e.get("topic", "")) for e in episodes}
+    parsed: list[dict[str, str]] = []
+    last_err = "AI 调用超时或失败"
+    for attempt in range(attempts):
+        _say(f"AI 正在规划后续 {count} 期大纲（第 {attempt + 1}/{attempts} 次）")
+        raw = call_ai(
+            prompt, timeout=timeout, max_tokens=800, temperature=0.5,
+            on_status=_say,
+        )
+        if raw:
+            got = _parse_outline(raw, count)
+            fresh = [p for p in got if _norm_topic(p.get("topic", "")) not in seen]
+            if fresh:
+                parsed = fresh
+                break
+            last_err = "AI 返回的大纲格式不对或和已有期重复" if got else "AI 返回的大纲格式不对"
+        if attempt < attempts - 1:
+            _say(f"{last_err}，马上重试")
+            import time
+            time.sleep(1)
+    if not parsed:
+        return {"ok": False, "appended": 0, "series": series,
+                "error": f"AI 规划后续大纲失败（{last_err}），请稍后重试"}
+
     appended = 0
     for ep in parsed:
         key = _norm_topic(ep.get("topic", ""))
