@@ -1792,16 +1792,16 @@ def build_prompt(item: dict[str, Any]) -> str:
 
 
 def _clean_user_advice(advice: Any) -> str:
-    """清洗用户在审核页填写的重写建议。
+    """清洗用户在审核页填写的重写建议 / 自定义提示词。
 
-    防一段随手粘贴的长文本把提示词撑爆：限总长 500 字、限 10 行、
+    防一段随手粘贴的长文本把提示词撑爆：限总长 2000 字、限 30 行、
     去空行和控制字符。返回空串表示没有建议。
     """
     if not advice:
         return ""
-    text = str(advice).replace("\r\n", "\n").replace("\r", "\n")[:500]
+    text = str(advice).replace("\r\n", "\n").replace("\r", "\n")[:2000]
     text = "".join(ch for ch in text if ch == "\n" or ch >= " ")
-    lines = [ln.strip() for ln in text.split("\n") if ln.strip()][:10]
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()][:30]
     return "\n".join(ln if ln.startswith("·") else f"· {ln}" for ln in lines)
 
 
@@ -1917,7 +1917,7 @@ def build_optimize_prompt(
             else ""
         )
         + (
-            "【用户本次指定的修改建议（最高优先级，必须逐条落实）】\n"
+            "【用户本次指定的修改建议/提示词（最高优先级，必须逐条落实）】\n"
             + advice
             + "\n以上建议只调整风格、结构、侧重点和篇幅；前面写的真实性红线"
             "不因此放宽。建议若与真实性红线冲突，以真实性红线为准。\n\n"
