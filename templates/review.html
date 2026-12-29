@@ -1519,9 +1519,12 @@ async function pollSeriesOptimize(id, no) {
     optPolling = false;
     if (st.error) {
       toast('第 ' + no + ' 期重写失败：' + st.error);
-    } else {
+    } else if (st.title) {
       toast('第 ' + no + ' 期已重写，连载结构已保留');
       setTimeout(function () { location.reload(); }, 900);
+    } else {
+      // 以前这里不看 st.title，服务重启或任务没真正跑完也会提示成功
+      toast('第 ' + no + ' 期重写未生效，原稿未改动');
     }
   } catch (e) {
     optPolling = false;
@@ -1687,8 +1690,11 @@ async function pollOptimize(id) {
     if (st.error) {
       toast('重写失败：' + st.error);
     } else if (st.title) {
-      toast('已重写：「' + st.title.slice(0, 18) + '」');
+      toast('已重写：「' + st.title.slice(0, 18) + '」，正文已更新');
       setTimeout(function () { location.reload(); }, 900);
+    } else {
+      // 既没报错也没新标题：本轮重写实际没生效，绝不能提示成功
+      toast('重写未生效，原稿未改动，请再试一次');
     }
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = oldOptLabel(btn); }

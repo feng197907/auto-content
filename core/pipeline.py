@@ -1837,6 +1837,17 @@ def build_optimize_prompt(
             "这些信息你都没有，写出来就是编造。"
         )
     source_line = f"\n原文链接：{url}" if url else ""
+    # 旧稿正文：以前重写提示词只给素材、不给旧稿，模型只能对着同一份素材
+    # 从零再写一遍，输出常常和旧稿几乎一样（2026-12-29 用户反馈：填了关键词重写，
+    # 提示成功但正文看不出变化）。把旧稿原文一起给模型，它才有的可改。
+    old_body_text = body_to_text(article.get("body", "")).strip()[:2200]
+    old_body_block = (
+        "\n【需要改写的旧稿原文（只作对照，绝不照抄句子；重写必须换角度、换写法）】\n"
+        + old_body_text
+        + "\n\n"
+        if old_body_text
+        else ""
+    )
     low, high = config.ARTICLE_WORDS[material_grade(desc)]
     topic_label = "英文原文标题" if _is_english_material(article) else "话题"
     # 重写优化同样按栏目分流：否则点一次"重写优化"，标题就被改回另一栏的风格。
@@ -1879,6 +1890,7 @@ def build_optimize_prompt(
         f"结构和更实用的建议。\n\n"
         f"{topic_label}：{topic}\n"
         f"{material}{source_line}\n\n"
+        f"{old_body_block}"
         f"{profile_mod.prompt_block()}\n"
         f"{_translation_block(article)}\n"
         f"{_sidebiz_block(article)}"
@@ -1920,7 +1932,10 @@ def build_optimize_prompt(
             "【用户本次指定的修改建议/提示词（最高优先级，必须逐条落实）】\n"
             + advice
             + "\n以上建议只调整风格、结构、侧重点和篇幅；前面写的真实性红线"
-            "不因此放宽。建议若与真实性红线冲突，以真实性红线为准。\n\n"
+            "不因此放宽。建议若与真实性红线冲突，以真实性红线为准。\n"
+            "用户若填的是关键词或指定内容，必须让这些关键词/内容成为标题和正文的核心、"
+            "在文中自然出现；重写后的正文必须有肉眼可见的改动（换切入角度、换段落组织、"
+            "换说法），不能只把旧稿换几个词。\n\n"
             if advice
             else ""
         )
@@ -3114,22 +3129,48 @@ def make_article(
     }
 
 
+def _body_similarity(a: str, b: str) -> float:
+    """两版正文的相似度（0~1）：剥掉 HTML 标签和标点后比对。
+
+    用来兜底「重写成功但正文几乎没变」：模型有时只把旧稿换几个词、
+    甚至原样返回，前端却会提示已重写，用户看到的还是同一篇。
+    """
+    def norm(x: str) -> str:
+        t = re.sub(r"<[^>]+>", "", x or "")
+        return re.sub(
+            r"[\s\u3000，。、；：！？,.;:!?\"'“”‘’（）()【】\[\]「」《》—\-…·]", "", t
+        )
+
+    na, nb = norm(a), norm(b)
+    if not na or not nb:
+        return 0.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
 def optimize_article(
-    article_id: str, max_retry: int = 1, advice: str = ""
+    article_id: str,
+    max_retry: int = 1,
+    advice: str = "",
+    reason: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """基于原稿真实素材，用大模型重写一篇，覆盖当前稿件。
 
     - 保持 status=approved 与 approved_at 不变（不刷新 30 天保留期起算点）
-    - 只在"重写结果确实更好"时才写回：AI 失败、或结构硬伤没修掉，一律返回 None，
-      原稿毫发无损
+    - 只在"重写结果确实更好"时才写回：AI 失败、结构硬伤没修掉、或改写后
+      与旧稿几乎一样（等于没改），一律返回 None，原稿毫发无损
     - 成功返回更新后的稿件字典，供接口回显新标题/正文
     - advice：用户在审核页填的重写建议，按最高优先级注入提示词，但不覆盖真实性红线
+    - reason：可选字典，失败时写入 code（ai / structure / same），供接口给出准确提示
 
     为什么要卡结构再覆盖（2026-11-20 血的教训）：
     原来只要 AI 返回就写回。实测一次重写，模型输出通篇没有小标题（整段铺陈），
     覆盖后把一篇结构合格、已推草稿箱的稿子变成废物，只能从备份回滚。
     重写比初稿更该被校验——初稿至少还走了一次 structure_issues 重试。
     """
+    def _why(code: str) -> None:
+        if reason is not None:
+            reason["code"] = code
+
     queue = load_queue()
     index = -1
     for i, article in enumerate(queue):
@@ -3140,26 +3181,32 @@ def optimize_article(
         return None
 
     article = queue[index]
+    old_body = article.get("body", "")
     # 用户手填的重写建议清洗一次再用，避免长文本撑爆提示词
     advice_text = _clean_user_advice(advice)
     # 先给旧稿做一次自检，把毛病明说给模型——不提的话它只在旧稿上换措辞，同样的病再犯一遍
     desc = (article.get("desc") or "").strip()
     min_words = config.ARTICLE_MIN_WORDS[material_grade(desc)]
     issues = structure_issues(
-        article.get("body", ""), article.get("title", ""), desc, min_words,
+        old_body, article.get("title", ""), desc, min_words,
         column=classify_column(article),
     )
     # 内容建议一并告诉模型，但不进 hard 判断——改不掉也允许写回，
     # 否则一篇结构合格、只是略空泛的稿子会被判死（2026-11-20 教训）。
-    advice = content_advice(article.get("body", ""), desc)
-    issues = issues + advice
+    content_tips = content_advice(old_body, desc)
+    issues = issues + content_tips
 
-    new_title, new_body = article.get("title", ""), article.get("body", "")
+    new_title, new_body = article.get("title", ""), old_body
+    extra_note = ""
     for attempt in range(max_retry + 1):
-        raw = call_ai(build_optimize_prompt(article, issues, advice=advice_text))
+        prompt = build_optimize_prompt(article, issues, advice=advice_text)
+        if extra_note:
+            prompt += "\n" + extra_note + "\n"
+        raw = call_ai(prompt)
         if raw is None:
             # AI 失败/限流：不写回，原稿保持不变
             print("  重写失败（模型不可用），保留原稿")
+            _why("ai")
             return None
 
         cand_title, cand_body = parse_response(raw, article.get("title", "优化稿件"))
@@ -3171,16 +3218,33 @@ def optimize_article(
             x for x in left
             if not is_length_issue(x) and not x.startswith(_ADVICE_TAG)
         ]
-        if not hard:
-            new_title, new_body = cand_title, cand_body
-            break
+        if hard:
+            print(f"  重写第 {attempt + 1} 次仍有结构硬伤：{'、'.join(hard)}")
+            if attempt == max_retry:
+                print("  重写不合格，保留原稿（不拿坏稿覆盖好稿）")
+                _why("structure")
+                return None
+            # 带着这次的问题清单再要一版
+            issues = hard
+            continue
 
-        print(f"  重写第 {attempt + 1} 次仍有结构硬伤：{'、'.join(hard)}")
-        if attempt == max_retry:
-            print("  重写不合格，保留原稿（不拿坏稿覆盖好稿）")
-            return None
-        # 带着这次的问题清单再要一版
-        issues = hard
+        # 和旧稿几乎一样也算没改（2026-12-29：用户填关键词重写，提示成功但正文没变化）。
+        # 先退回让模型换角度重写一次；仍无差别就不覆盖原稿、如实报错。
+        sim = _body_similarity(old_body, cand_body)
+        if sim >= 0.90:
+            print(f"  重写第 {attempt + 1} 次与旧稿相似度 {sim:.0%}，几乎没改")
+            if attempt >= max_retry:
+                _why("same")
+                return None
+            extra_note = (
+                f"上一版与旧稿相似度 {sim:.0%}，几乎没改，作废。"
+                "这一版必须换切入角度、换段落组织、换说法，不许复用旧稿句子；"
+                "用户填写的建议/关键词必须在标题和正文里明显体现。"
+            )
+            continue
+
+        new_title, new_body = cand_title, cand_body
+        break
 
     # 优化后仍然偏短：同素材扩写一次（和初稿走同一套规则，不多一个特例）
     if word_count(new_body) < min_words:
@@ -3195,9 +3259,21 @@ def optimize_article(
     if article.get("series_id"):
         try:
             from core import series as series_mod
-            new_body = series_mod.rebuild_series_body(new_body, article)
+            rebuilt = series_mod.rebuild_series_body(new_body, article)
         except Exception as exc:  # noqa: BLE001 - 连载结构失败不影响重写本身
             print(f"  连载结构重建失败（保留重写正文）：{exc}")
+            rebuilt = new_body
+        # 保底：重建后若是把连载头尾弄丢了，就把旧稿的头尾原样接回去，
+        # 不能让读者看到一篇没有「第几期 / 下期预告」的连载稿。
+        if "这是「" in old_body and "这是「" not in rebuilt:
+            m = re.match(r"(?is)^\s*(<p[^>]*>\s*<strong>\s*这是「.*?</p>)", old_body)
+            if m:
+                rebuilt = m.group(1) + rebuilt
+        if "下期预告" in old_body and "下期预告" not in rebuilt:
+            m = re.search(r"(?is)(<p[^>]*>\s*<strong>\s*下期预告.*?</p>)\s*$", old_body)
+            if m:
+                rebuilt = rebuilt + m.group(1)
+        new_body = rebuilt
 
     article["title"] = new_title
     article["body"] = new_body

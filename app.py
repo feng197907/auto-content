@@ -739,9 +739,21 @@ def _optimize_worker(article_id: str, advice: str) -> None:
     })
     try:
         optimize_state["stage"] = "AI 正在重写，通常几十秒"
-        updated = optimize_article(article_id, advice=advice)
+        reason: dict[str, Any] = {}
+        updated = optimize_article(article_id, advice=advice, reason=reason)
         if updated is None:
-            optimize_state["error"] = "AI 暂时不可用，或重写没通过结构校验，原稿未改动"
+            # 区分原因：以前一律说「AI 不可用或结构校验没过」，重写跟旧稿几乎
+            # 一样时也混在这句里，用户以为成功了但正文没变（2026-12-29）。
+            code = reason.get("code", "")
+            if code == "same":
+                optimize_state["error"] = (
+                    "重写结果和原稿几乎一样，等于没改，原稿未改动；"
+                    "请把建议写具体些（比如换什么切入角度、必须突出哪些关键词）再试"
+                )
+            elif code == "structure":
+                optimize_state["error"] = "重写稿没通过结构校验，原稿未改动，请稍后重试"
+            else:
+                optimize_state["error"] = "AI 暂时不可用，原稿未改动，请稍后重试"
         else:
             optimize_state["title"] = updated.get("title", "")
             optimize_state["stage"] = "重写完成"
