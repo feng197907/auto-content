@@ -241,6 +241,20 @@ def _norm_topic(text: str) -> str:
     return re.sub(r"[\s，,。.、：:（）()「」『』\[\]\"'“”‘’!！?？]", "", str(text or "")).lower()
 
 
+def series_display_title(series: dict[str, Any]) -> str:
+    """系列展示名：把「我扒了N个…」里的 N 对齐当前总期数。
+
+    2026-12-29：系列原本 10 期，续写到 16 期后，正文开头仍写
+    「我扒了10个AI副业工具 第 10/16 期」，数字自相矛盾。这里按实际期数
+    动态改正；以后继续续写也不会再过期。
+    """
+    title = str(series.get("title") or "").strip() or "我扒了AI副业工具"
+    total = len(series.get("episodes") or [])
+    if total:
+        title = re.sub(r"^我扒了\s*\d+\s*个", f"我扒了{total}个", title)
+    return title
+
+
 def extend_series(count: int | None = None, notify: Any = None) -> dict[str, Any]:
     """手动为当前系列续写后续几期大纲（2026-12-29 用户需求）。
 
@@ -344,8 +358,15 @@ def extend_series(count: int | None = None, notify: Any = None) -> dict[str, Any
         last_ep["hook"] = f"下期扒{first_new.get('topic', '')}，先把最容易踩的坑摊开"
 
     series["episodes"] = episodes
+    # 续写后总期数变了：把标题里的「我扒了N个」同步成最新总期数，
+    # 并刷新队列里还未发布的连载稿开头/结尾（"第X/旧总数期"会过期）。
+    series["title"] = series_display_title(series)
     plan["current"] = series
     save_plan(plan)
+    try:
+        refresh_pending_articles()
+    except Exception as exc:  # noqa: BLE001 - 刷新失败不影响续写结果
+        print(f"[series] 刷新待审核连载稿头尾失败（不影响续写）：{exc}", flush=True)
     return {"ok": True, "appended": appended, "series": series, "error": ""}
 
 
@@ -382,7 +403,7 @@ def _episode_prompt(series: dict[str, Any], ep: dict[str, Any]) -> str:
     # 但把开头的任务描述换成连载结构——这是最省事又最一致的写法。
     base = _compose_series_base(topic_item)
     structure = config.SERIES_EPISODE_STRUCTURE.format(
-        series_title=series.get("title", ""),
+        series_title=series_display_title(series),
         episode_no=no,
         total=total,
         episode_topic=ep.get("topic", ""),
@@ -455,16 +476,17 @@ def _wrap_episode_body(
     eps = series.get("episodes", [])
     no = int(ep.get("no", 1))
     total = len(eps)
+    series_title = series_display_title(series)
     prev = [e for e in eps if int(e.get("no", 0)) < no and e.get("status") == "done"]
     if prev:
         prev_topics = "、".join(e.get("topic", "") for e in prev[-3:])
         intro = (
-            f"<p><strong>这是「{series.get('title','')}」第 {no}/{total} 期。</strong>"
+            f"<p><strong>这是「{series_title}」第 {no}/{total} 期。</strong>"
             f"前面几期我们扒了 {prev_topics}，这期继续。</p>"
         )
     else:
         intro = (
-            f"<p><strong>这是「{series.get('title','')}」第 1/{total} 期，我们从头扒起。</strong>"
+            f"<p><strong>这是「{series_title}」第 1/{total} 期，我们从头扒起。</strong>"
             "想做 AI 副业又不知从哪下手？这个系列每期拆一个真实工具，"
             "讲清它能干什么、门槛和坑，帮你少走弯路。</p>"
         )
@@ -614,7 +636,7 @@ def generate_episode(
 
     # 4. 打连载标记，让审核页能显示"第N期"
     article["series_id"] = series["id"]
-    article["series_title"] = series.get("title", "")
+    article["series_title"] = series_display_title(series)
     article["series_no"] = no
     article["series_total"] = len(series["episodes"])
 
@@ -702,6 +724,38 @@ def rebuild_series_body(body: str, article: dict[str, Any]) -> str:
     return _wrap_episode_body(clean, series, ep)
 
 
+def refresh_pending_articles() -> int:
+    """重拼当前系列待审核/已通过稿件的头尾，让期数、系列名、下期预告跟最新大纲一致。
+
+    续写大纲后总期数会变，队列里早先写好的稿子开头仍写着旧总数
+    （如「我扒了10个…第10/16期」）。只重拼头尾两段，正文不动；
+    返回实际更新的篇数。
+    """
+    from core.pipeline import load_queue, save_queue
+
+    plan = load_plan()
+    series = plan.get("current")
+    if not series or not series.get("episodes"):
+        return 0
+    series_id = series.get("id")
+    queue = load_queue()
+    changed = 0
+    for article in queue:
+        if article.get("series_id") != series_id:
+            continue
+        if article.get("status") not in ("pending", "approved"):
+            continue
+        old_body = article.get("body", "")
+        new_body = rebuild_series_body(old_body, article)
+        if new_body and new_body != old_body:
+            article["body"] = new_body
+            article["series_title"] = series_display_title(series)
+            changed += 1
+    if changed:
+        save_queue(queue)
+    return changed
+
+
 def progress() -> dict[str, Any]:
     """给审核页展示的进度摘要。"""
     plan = load_plan()
@@ -717,7 +771,7 @@ def progress() -> dict[str, Any]:
     return {
         "exists": True,
         "id": series.get("id", ""),
-        "title": series.get("title", ""),
+        "title": series_display_title(series),
         "theme": series.get("theme", ""),
         "done": done,
         "total": len(eps),

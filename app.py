@@ -1413,6 +1413,14 @@ def mark_read(article_id: str) -> Any:
 
 
 if __name__ == "__main__":
+    # 启动时顺手校正队列里连载稿的头尾（续写大纲后总期数/系列名会变，
+    # 已排队的稿子开头可能还是旧总数）；失败不影响启动。
+    try:
+        _fixed = series_mod.refresh_pending_articles()
+        if _fixed:
+            print(f"[series] 启动已刷新 {_fixed} 篇连载稿的系列名/期数", flush=True)
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[series] 启动刷新连载稿失败（不影响启动）：{_exc}", flush=True)
     print(f"审核后台启动：http://localhost:{config.APP_PORT}")
     app.run(
         host=config.APP_HOST,
