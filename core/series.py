@@ -468,24 +468,43 @@ def _teaser_hook(hook: str, topic: str) -> str:
 
 
 def _wrap_episode_body(
-    body: str, series: dict[str, Any], ep: dict[str, Any]
+    body: str, series: dict[str, Any], ep: dict[str, Any],
+    avoid_terms: list[str] | None = None,
 ) -> str:
     """成稿后由代码强制加「前情回顾」和「下期预告」，不依赖模型听不听话。
 
     实测（2026-11-28）：提示词里要求模型写这两段，但 ARTICLE_SKELETON 的
     "小标题开头"结构会把它们挤掉——成稿既没有前情回顾也没有下期预告。
     连载的灵魂就是这两段，所以改成代码拼接，100% 保留。
+
+    avoid_terms：用户重写时明确要求删掉的词（如已下架的 Coze）。
+    前情回顾是拿往期大纲主题拼的，往期主题里要是有这个词，不拦的话
+    每次重写完代码又把 Coze 拼回正文开头，用户看到的就是“改了跟没改一样”。
     """
     eps = series.get("episodes", [])
     no = int(ep.get("no", 1))
     total = len(eps)
     series_title = series_display_title(series)
-    prev = [e for e in eps if int(e.get("no", 0)) < no and e.get("status") == "done"]
+
+    def _blocked(text: Any) -> bool:
+        plain = str(text or "").lower()
+        return any(t and t.lower() in plain for t in (avoid_terms or []))
+
+    prev_all = [e for e in eps if int(e.get("no", 0)) < no and e.get("status") == "done"]
+    prev = prev_all
+    if avoid_terms:
+        prev = [e for e in prev_all if not _blocked(e.get("topic", ""))]
     if prev:
         prev_topics = "、".join(e.get("topic", "") for e in prev[-3:])
         intro = (
             f"<p><strong>这是「{series_title}」第 {no}/{total} 期。</strong>"
             f"前面几期我们扒了 {prev_topics}，这期继续。</p>"
+        )
+    elif prev_all:
+        # 往期主题全被“要删的词”过滤掉了，别误写成第 1 期
+        intro = (
+            f"<p><strong>这是「{series_title}」第 {no}/{total} 期。</strong>"
+            "前面几期我们拆了别的 AI 副业工具，这期继续。</p>"
         )
     else:
         intro = (
@@ -497,14 +516,23 @@ def _wrap_episode_body(
     next_ep = next((e for e in eps if int(e.get("no", 0)) == no + 1), None)
     publish = next_publish_info()["short_label"]
     hook = str(ep.get("hook", "") or "").strip()
-    if next_ep:
+    if next_ep and not _blocked(f"{next_ep.get('topic', '')}{next_ep.get('angle', '')}"):
         # 必须点名下一期主题 + 悬念钩子 + 下次发布时间，读者才知道追什么、什么时候追
         topic = str(next_ep.get("topic", "") or "").strip()
         angle = str(next_ep.get("angle", "") or "").strip()
         lead = f"下期我们就扒「{topic}」" + (f"，重点看{angle}" if angle else "") + "。"
         hook = _teaser_hook(hook, topic)
+        if _blocked(hook):
+            hook = ""
         tail = f"{lead}{hook + ' ' if hook else ''}下次 {publish} 更新，关注我，连载不迷路。"
+    elif next_ep:
+        # 下一期主题本身撞了要删的词：不点名，保留追更钩子
+        if _blocked(hook):
+            hook = ""
+        tail = f"下期我们继续拆一个能上手的 AI 副业工具，{hook + ' ' if hook else ''}下次 {publish} 更新，关注我，连载不迷路。"
     else:
+        if _blocked(hook):
+            hook = ""
         tail = f"{hook or '本系列到这里就完结了，想看哪个方向留言告诉我们'} 关注我，后面继续。"
     outro = (
         f"<p><strong>下期预告：</strong>{tail}</p>"
@@ -694,14 +722,26 @@ def _strip_episode_wrapper(body: str) -> str:
     return body
 
 
-def rebuild_series_body(body: str, article: dict[str, Any]) -> str:
+# 公开别名：重写前后比对正文时也要剥掉连载头尾（core/pipeline.py 用）
+strip_episode_wrapper = _strip_episode_wrapper
+
+
+def rebuild_series_body(
+    body: str, article: dict[str, Any], avoid_terms: list[str] | None = None
+) -> str:
     """连载稿被 AI 改写后，重新用代码拼上「前情回顾 + 下期预告」。
 
     为什么需要（2026-11-30）：连载稿的这两段是代码拼的，改写提示词按副业栏
     重写正文，模型不写连载结构，覆盖后读者就看不到"第几期/下期聊什么"了。
     这里剥掉模型可能自带的旧段，再按大纲重建，保证改写不破坏连载感。
     plan 找不到对应系列（已归档等）时降级用 article 里存的字段，绝不抛异常。
+
+    avoid_terms：重写时用户要求删掉的词，重建前情回顾/下期预告时一并避开；
+    不传则读稿件上存的黑名单（optimize_article 写回时存的 avoid_terms），
+    保证服务重启后 refresh_pending_articles 不会把删过的词又拼回来。
     """
+    if avoid_terms is None:
+        avoid_terms = article.get("avoid_terms") or None
     series_id = article.get("series_id", "")
     no = int(article.get("series_no", 0) or 0)
     plan = load_plan()
@@ -724,7 +764,7 @@ def rebuild_series_body(body: str, article: dict[str, Any]) -> str:
         return _strip_episode_wrapper(body)
 
     clean = _strip_episode_wrapper(body)
-    return _wrap_episode_body(clean, series, ep)
+    return _wrap_episode_body(clean, series, ep, avoid_terms=avoid_terms)
 
 
 def refresh_pending_articles() -> int:

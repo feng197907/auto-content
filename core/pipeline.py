@@ -1805,6 +1805,109 @@ def _clean_user_advice(advice: Any) -> str:
     return "\n".join(ln if ln.startswith("·") else f"· {ln}" for ln in lines)
 
 
+# 「删掉/不要提」类措辞：只有建议里带这些词，才去提取“必须消失的词”。
+# 2026-12-29 用户反馈：提示词写「coze已经下架，把正文关于coze的内容去掉」，
+# 重写完正文里 Coze 还在。除了提示词里“建议只调风格结构”的措辞和模型不听话，
+# 连载稿的前情回顾还是代码按大纲拼的，会把往期主题里的 Coze 原样加回正文开头。
+_REMOVAL_CUES = (
+    "去掉", "删掉", "删除", "删去", "去除", "移除", "剔掉", "拿掉",
+    "不要写", "不要提", "不要出现", "不要用", "不要再", "别写", "别提",
+    "别出现", "别用", "不用提", "不再提",
+)
+
+# 提取英文词时忽略的通用词：这些不是具体产品/内容，别误当黑名单
+_AVOID_LATIN_STOP = {
+    "ai", "app", "ppt", "api", "the", "and", "for", "top", "pro", "pdf", "url",
+}
+
+
+def advice_avoid_terms(advice: Any) -> list[str]:
+    """从用户的删除类建议里提取“成稿里必须彻底消失”的词。
+
+    只认三种明确写法，宁缺毋滥（错杀会把正常内容也拦掉）：
+    1) 引号/书名号里点名的词：把「扣子」删掉
+    2) 英文/数字产品词：coze已经下架…去掉 / 去掉 GPT
+    3) 「关于XX的内容/部分」：把正文关于coze的内容去掉
+    建议里没有删除/下架类动词时一律不提取（普通风格建议不限制内容）。
+    """
+    text = _clean_user_advice(advice)
+    if not text or not any(cue in text for cue in _REMOVAL_CUES):
+        return []
+
+    terms: list[str] = []
+
+    def add(raw: Any) -> None:
+        t = str(raw or "").strip(" 「」『』《》“”\"'‘’、，。,.：:；;（）()[]【】")
+        # 正则可能把前面的“把/将/所有”一起带进来，剥掉再当词
+        t = re.sub(r"^(?:把|将|所有|全部|文中|正文里?|文章里?)", "", t)
+        t = t.strip(" 「」『』《》“”\"'‘’、，。,.：:；;（）()[]【】")
+        if len(t) < 2 or len(t) > 20 or "\n" in t:
+            return
+        if t.lower() in _AVOID_LATIN_STOP:
+            return
+        if any(t.lower() == x.lower() for x in terms):
+            return
+        terms.append(t)
+
+    # 1) 引号里点名的词
+    for m in re.finditer(r"[「『《“\"'‘【]([^」』》”\"'’】\n]{2,20})[」』》”\"'’】]", text):
+        add(m.group(1))
+    # 3) 「关于XX的内容 / 关于XX的部分」
+    for m in re.finditer(
+        r"关于\s*([A-Za-z0-9\u4e00-\u9fff._+\- ]{2,20}?)\s*(?:的)?"
+        r"(?:内容|部分|信息|段落|文字|说法|提到|相关)",
+        text,
+    ):
+        add(m.group(1))
+    # 4) 「提到XX的地方 / XX相关的内容」
+    for m in re.finditer(
+        r"(?:提到|提及|出现)(?:了|过)?\s*([A-Za-z0-9\u4e00-\u9fff]{2,12}?)\s*的"
+        r"(?:地方|内容|部分|段落|句子|字眼|说法)",
+        text,
+    ):
+        add(m.group(1))
+    for m in re.finditer(
+        r"([A-Za-z0-9\u4e00-\u9fff]{2,12}?)(?:相关的|有关的)(?:内容|部分|信息|段落)",
+        text,
+    ):
+        add(m.group(1))
+    # 3) 英文产品词（至少 3 个字符，避开 AI/App 这类通用词）
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9._+-]{2,}", text):
+        add(m.group(0))
+    return terms
+
+
+def expand_avoid_aliases(terms: list[str], text: str) -> list[str]:
+    """把旧稿里「Coze（扣子）」这类括号别名也加入黑名单。
+
+    模型有时只删英文名、留着中文别名照样出现在正文；从旧稿里把括号里的
+    别名捞出来一起拦，才拦得干净。
+    """
+    if not terms:
+        return []
+    out = list(terms)
+    plain = body_to_text(text or "")
+    for term in list(terms):
+        esc = re.escape(term)
+        for m in re.finditer(rf"{esc}\s*[（(]\s*([^（）()\n]{{2,10}})\s*[）)]", plain, re.I):
+            alias = m.group(1).strip()
+            if alias and not any(alias.lower() == x.lower() for x in out):
+                out.append(alias)
+        for m in re.finditer(rf"([\u4e00-\u9fff]{{2,8}})\s*[（(]\s*{esc}\s*[）)]", plain, re.I):
+            alias = m.group(1).strip()
+            if alias and not any(alias.lower() == x.lower() for x in out):
+                out.append(alias)
+    return out
+
+
+def _has_avoid_term(text: str, terms: list[str] | None) -> list[str]:
+    """返回文本里仍然命中的黑名单词（英文不区分大小写，忽略 HTML 标签）。"""
+    if not terms:
+        return []
+    plain = re.sub(r"<[^>]+>", "", text or "").lower()
+    return [t for t in terms if t and t.lower() in plain]
+
+
 def build_optimize_prompt(
     article: dict[str, Any],
     issues: list[str] | None = None,
@@ -1820,12 +1923,34 @@ def build_optimize_prompt(
     三个小节的结论句，不提它就再犯一次）。
 
     advice：用户在审核页手填的重写建议，以最高优先级区块注入提示词。
-    只管风格/结构/侧重点/篇幅，不允许覆盖真实性红线。
+    可以要求改风格/结构/侧重点/篇幅，也可以要求删掉或替换具体内容；删除不算
+    编造，但新增内容仍不允许覆盖真实性红线。
     """
     topic = article.get("topic") or article.get("title", "")
     desc = (article.get("desc") or "").strip()
     source = article.get("source", "实时热榜")
     url = (article.get("url") or "").strip()
+    avoid_terms = advice_avoid_terms(advice) if advice else []
+    # 删掉类建议的硬要求放最前面（靠近开头，模型最当回事），
+    # 之前只放结尾一句“只调整风格结构篇幅”，等于反过来告诉模型别动内容。
+    advice_top = ""
+    if advice:
+        advice_top = (
+            "【本次重写的硬性要求（用户指定，优先级最高，必须逐条落实，未落实即作废）】\n"
+            "用户原话：\n" + advice + "\n"
+            "必须做到：\n"
+            "· 用户要求【去掉/删掉/不要提】的内容，成稿的标题和正文任何位置都不得再出现——"
+            "包括原词、别称、简称、括号注释（例：要求去掉 X，那「X（xx）」「xx」都不能留），"
+            "也不能换个谐音或说法接着写。即使旧稿、素材、前情回顾/下期预告里出现过，也必须删掉；"
+            "删除信息不算编造，不违反下面的真实性要求。\n"
+            "· 用户要求【新增/替换/突出】的内容，必须写进标题或正文的核心位置，肉眼可见。\n"
+            + (
+                "· 本次必须从标题到正文彻底消失的词（出现任意一次即不合格）："
+                + "、".join(avoid_terms) + "。\n"
+                if avoid_terms else ""
+            )
+            + "\n"
+        )
 
     if desc:
         material = f"真实新闻摘要（来自{source}）：\n{desc}"
@@ -1888,6 +2013,7 @@ def build_optimize_prompt(
         f"你是资深内容编辑。下面这篇文章已发布过，现在要基于同一真实素材"
         f"重写一个更优质的版本。不要照抄旧稿，要给出新的切入角度、更清晰的"
         f"结构和更实用的建议。\n\n"
+        f"{advice_top}"
         f"{topic_label}：{topic}\n"
         f"{material}{source_line}\n\n"
         f"{old_body_block}"
@@ -1897,7 +2023,7 @@ def build_optimize_prompt(
         f"{_news_practical_block(article)}"
         "真实性硬要求（必须遵守，违反即作废）：\n"
         "1. 只能使用上面提供的真实素材，不得编造任何具体数字、人名、机构名、"
-        "时间、地点或事件细节\n"
+        "时间、地点或事件细节（用户硬性要求删掉的内容不受此条约束：删信息不算编造）\n"
         "2. 严禁虚构具体场景来举例。像'比如有些学生会用 AI 写作业'"
         "'某公司曾发生……'这类看似具体、实则编造的表述一律不许出现\n"
         "3. 通用道理和方法可以讲，但必须写成建议或分析，不能写成事实陈述\n"
@@ -1929,10 +2055,16 @@ def build_optimize_prompt(
             else ""
         )
         + (
-            "【用户本次指定的修改建议/提示词（最高优先级，必须逐条落实）】\n"
+            "【再提醒一次：用户本次的修改要求（最高优先级，逐条核对是否已落实）】\n"
             + advice
-            + "\n以上建议只调整风格、结构、侧重点和篇幅；前面写的真实性红线"
-            "不因此放宽。建议若与真实性红线冲突，以真实性红线为准。\n"
+            + "\n"
+            + (
+                "再次检查：上面列出的词「" + "、".join(avoid_terms)
+                + "」，标题和正文（含小标题、前情回顾、下期预告）里一个都不许剩，"
+                "连别称、括号注释、谐音都不行；出现一次就重写。\n"
+                if avoid_terms else ""
+            )
+            + "删除/替换用户指定的内容不算放宽真实性红线；除此之外新增的内容仍不得编造事实。"
             "用户若填的是关键词或指定内容，必须让这些关键词/内容成为标题和正文的核心、"
             "在文中自然出现；重写后的正文必须有肉眼可见的改动（换切入角度、换段落组织、"
             "换说法），不能只把旧稿换几个词。\n\n"
@@ -3184,6 +3316,17 @@ def optimize_article(
     old_body = article.get("body", "")
     # 用户手填的重写建议清洗一次再用，避免长文本撑爆提示词
     advice_text = _clean_user_advice(advice)
+    # 用户说“去掉/删掉 X”时，把 X（连同旧稿里的括号别名，如 Coze（扣子））
+    # 记成黑名单：提示词里点名、成稿后再逐条核对，保证真的删干净。
+    avoid_terms = expand_avoid_aliases(
+        advice_avoid_terms(advice_text),
+        f"{article.get('title', '')}\n{old_body}",
+    )
+    # 之前重写留下的黑名单继续生效，避免这次重写又把删过的词写回来
+    for term in article.get("avoid_terms") or []:
+        if term and not any(str(term).lower() == x.lower() for x in avoid_terms):
+            avoid_terms.append(str(term))
+    old_had_avoid = bool(avoid_terms) and bool(_has_avoid_term(old_body, avoid_terms))
     # 先给旧稿做一次自检，把毛病明说给模型——不提的话它只在旧稿上换措辞，同样的病再犯一遍
     desc = (article.get("desc") or "").strip()
     min_words = config.ARTICLE_MIN_WORDS[material_grade(desc)]
@@ -3218,20 +3361,50 @@ def optimize_article(
             x for x in left
             if not is_length_issue(x) and not x.startswith(_ADVICE_TAG)
         ]
-        if hard:
-            print(f"  重写第 {attempt + 1} 次仍有结构硬伤：{'、'.join(hard)}")
+        # 用户明确要求删掉的词：成稿标题/正文里还剩一个都算没落实
+        avoid_left = _has_avoid_term(f"{cand_title}\n{cand_body}", avoid_terms)
+        if hard or avoid_left:
+            problems = ([f"结构硬伤：{'、'.join(hard)}"] if hard else []) + (
+                [f"仍出现要求删除的词：{'、'.join(avoid_left)}"] if avoid_left else []
+            )
+            print(f"  重写第 {attempt + 1} 次未通过：{'；'.join(problems)}")
             if attempt == max_retry:
-                print("  重写不合格，保留原稿（不拿坏稿覆盖好稿）")
-                _why("structure")
+                if avoid_left:
+                    print("  重写未删掉用户要求去掉的内容，保留原稿")
+                    if reason is not None:
+                        reason["code"] = "advice"
+                        reason["terms"] = avoid_left
+                else:
+                    print("  重写不合格，保留原稿（不拿坏稿覆盖好稿）")
+                    _why("structure")
                 return None
             # 带着这次的问题清单再要一版
-            issues = hard
+            issues = list(hard)
+            if avoid_left:
+                issues.append(
+                    "上一版仍出现用户要求彻底删除的内容：" + "、".join(avoid_left)
+                    + "（含别称、括号注释都不行），必须整句删掉或换成别的内容"
+                )
+                extra_note = (
+                    "上一版仍出现用户要求彻底删除的词：" + "、".join(avoid_left)
+                    + "。标题、小标题、正文、前情回顾、下期预告里一个都不许剩，"
+                    "包括别称、简称、括号注释和諧音；请把提到它的整句删掉或改写掉。"
+                )
             continue
 
         # 和旧稿几乎一样也算没改（2026-12-29：用户填关键词重写，提示成功但正文没变化）。
         # 先退回让模型换角度重写一次；仍无差别就不覆盖原稿、如实报错。
-        sim = _body_similarity(old_body, cand_body)
-        if sim >= 0.90:
+        # 例外：用户只要求“删掉某内容”时，删掉后大半篇和原来一样是正常的，
+        # 只要要求删的词确实消失了就算生效，不能再被相似度门槛打回去。
+        cmp_old = old_body
+        if article.get("series_id"):
+            try:
+                from core import series as series_mod
+                cmp_old = series_mod.strip_episode_wrapper(old_body)
+            except Exception:  # noqa: BLE001 - 去头尾只为比对更准，失败就按全文比
+                cmp_old = old_body
+        sim = _body_similarity(cmp_old, cand_body)
+        if sim >= 0.90 and not (old_had_avoid and not avoid_left):
             print(f"  重写第 {attempt + 1} 次与旧稿相似度 {sim:.0%}，几乎没改")
             if attempt >= max_retry:
                 _why("same")
@@ -3250,7 +3423,10 @@ def optimize_article(
     if word_count(new_body) < min_words:
         expanded = expand_article(new_title, new_body, article, min_words)
         if expanded:
-            new_title, new_body = expanded
+            if _has_avoid_term(f"{expanded[0]}\n{expanded[1]}", avoid_terms):
+                print("  扩写稿又把要求删除的词写回来了，丢弃扩写结果")
+            else:
+                new_title, new_body = expanded
     new_body = strip_unsafe_config(new_body, desc)
     # 重写后同样补齐结尾互动钩子（和初稿一致，2026-11-30 复盘）
     new_body = ensure_ending_cta(new_body, classify_column(article))
@@ -3259,7 +3435,11 @@ def optimize_article(
     if article.get("series_id"):
         try:
             from core import series as series_mod
-            rebuilt = series_mod.rebuild_series_body(new_body, article)
+            # 传 avoid_terms：前情回顾是按大纲往期主题拼的，不拦会把已要求删掉的
+            # 词（如 Coze）原样加回正文开头，用户看到的就是“改了跟没改一样”。
+            rebuilt = series_mod.rebuild_series_body(
+                new_body, article, avoid_terms=avoid_terms
+            )
         except Exception as exc:  # noqa: BLE001 - 连载结构失败不影响重写本身
             print(f"  连载结构重建失败（保留重写正文）：{exc}")
             rebuilt = new_body
@@ -3267,17 +3447,30 @@ def optimize_article(
         # 不能让读者看到一篇没有「第几期 / 下期预告」的连载稿。
         if "这是「" in old_body and "这是「" not in rebuilt:
             m = re.match(r"(?is)^\s*(<p[^>]*>\s*<strong>\s*这是「.*?</p>)", old_body)
-            if m:
+            if m and not _has_avoid_term(m.group(1), avoid_terms):
                 rebuilt = m.group(1) + rebuilt
         if "下期预告" in old_body and "下期预告" not in rebuilt:
             m = re.search(r"(?is)(<p[^>]*>\s*<strong>\s*下期预告.*?</p>)\s*$", old_body)
-            if m:
+            if m and not _has_avoid_term(m.group(1), avoid_terms):
                 rebuilt = rebuilt + m.group(1)
         new_body = rebuilt
+
+    # 最后再核一遍：最终落盘的标题+正文（含重建的连载头尾）不能残留要删的词
+    final_left = _has_avoid_term(f"{new_title}\n{new_body}", avoid_terms)
+    if final_left:
+        print(f"  成稿仍残留要求删除的词：{'、'.join(final_left)}，保留原稿")
+        if reason is not None:
+            reason["code"] = "advice"
+            reason["terms"] = final_left
+        return None
 
     article["title"] = new_title
     article["body"] = new_body
     article["mode"] = "AI优化重写"
+    if avoid_terms:
+        # 存下来：之后启动刷新连载头尾（refresh_pending_articles）也要照着拦，
+        # 否则服务一重启，前情回顾又把 Coze 拼回去了。
+        article["avoid_terms"] = avoid_terms
     article["updated_at"] = datetime.now().isoformat(timespec="seconds")
     # status / approved_at 均不改动：已通过状态与保留期起算点保持原样
     queue[index] = article

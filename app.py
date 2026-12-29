@@ -750,6 +750,12 @@ def _optimize_worker(article_id: str, advice: str) -> None:
                     "重写结果和原稿几乎一样，等于没改，原稿未改动；"
                     "请把建议写具体些（比如换什么切入角度、必须突出哪些关键词）再试"
                 )
+            elif code == "advice":
+                terms = "、".join(reason.get("terms") or [])
+                optimize_state["error"] = (
+                    f"重写后仍出现「{terms}」，没按建议删掉，原稿未改动；"
+                    "请再试一次，或把要删的内容写得更明确（如：Coze、扣子 都不能出现）"
+                )
             elif code == "structure":
                 optimize_state["error"] = "重写稿没通过结构校验，原稿未改动，请稍后重试"
             else:
