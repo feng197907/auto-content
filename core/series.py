@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -206,6 +207,96 @@ def plan_series(theme: str, total: int | None = None) -> dict[str, Any]:
     return {"ok": True, "series": series, "error": ""}
 
 
+def _norm_topic(text: str) -> str:
+    """主题归一化，用于续写大纲时判重：去空格/标点、转小写。"""
+    return re.sub(r"[\s，,。.、：:（）()「」『』\[\]\"'“”‘’!！?？]", "", str(text or "")).lower()
+
+
+def extend_series(count: int | None = None) -> dict[str, Any]:
+    """手动为当前系列续写后续几期大纲（2026-12-29 用户需求）。
+
+    原「规划系列」一次性定死全部期数，写完就没了。这里顺着已有大纲和
+    上一期钩子，让 AI 再补 N 期追加到末尾；已完成稿和已有期号都不动。
+    返回 {"ok": bool, "appended": int, "series": dict|None, "error": str}
+    """
+    from core.pipeline import call_ai
+
+    plan = load_plan()
+    series = plan.get("current")
+    if not series or not series.get("episodes"):
+        return {"ok": False, "appended": 0, "series": None,
+                "error": "还没有系列，请先规划系列"}
+
+    episodes: list[dict[str, Any]] = series["episodes"]
+    try:
+        count = int(count if count is not None else getattr(config, "SERIES_EXTEND_COUNT", 3))
+    except (TypeError, ValueError):
+        count = getattr(config, "SERIES_EXTEND_COUNT", 3)
+    count = max(1, min(10, count))
+
+    existing_count = len(episodes)
+    max_no = max(int(e.get("no", 0)) for e in episodes)
+    existing_lines = "\n".join(
+        f"{e.get('no')}. {e.get('topic', '')}｜{e.get('angle', '')}" for e in episodes
+    )
+    last_ep = max(episodes, key=lambda e: int(e.get("no", 0)))
+    last_hook = str(last_ep.get("hook", "") or "").strip() or "（无）"
+    prompt = config.SERIES_EXTEND_PROMPT.format(
+        theme=series.get("theme") or series.get("title", ""),
+        existing_count=existing_count,
+        existing_lines=existing_lines,
+        count=count,
+        start_no=max_no + 1,
+        last_hook=last_hook,
+    )
+
+    # 限流重试：和规划系列一样最多试 3 次，退避等待
+    raw = None
+    for attempt in range(3):
+        raw = call_ai(prompt)
+        if raw:
+            break
+        if attempt < 2:
+            import time
+            time.sleep(4 * (attempt + 1))
+    if not raw:
+        return {"ok": False, "appended": 0, "series": series,
+                "error": "AI 规划后续大纲失败（模型限流或兜底未配置），请稍后重试"}
+
+    parsed = _parse_outline(raw, count)
+    seen = {_norm_topic(e.get("topic", "")) for e in episodes}
+    appended = 0
+    for ep in parsed:
+        key = _norm_topic(ep.get("topic", ""))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        episodes.append({
+            "no": max_no + 1 + appended,
+            "topic": ep["topic"],
+            "angle": ep["angle"],
+            "hook": ep["hook"],
+            "status": "pending",
+            "article_id": "",
+            "title": "",
+            "generated_at": "",
+        })
+        appended += 1
+    if not appended:
+        return {"ok": False, "appended": 0, "series": series,
+                "error": "AI 返回的后续大纲格式不对或和已有期重复，请重试"}
+
+    # 原最后一期若写着「本系列完结」，续写后改成指向新增的第一期，避免预告打架
+    if "完结" in str(last_ep.get("hook", "")):
+        first_new = episodes[existing_count]
+        last_ep["hook"] = f"下期扒{first_new.get('topic', '')}，先把最容易踩的坑摊开"
+
+    series["episodes"] = episodes
+    plan["current"] = series
+    save_plan(plan)
+    return {"ok": True, "appended": appended, "series": series, "error": ""}
+
+
 def _episode_prompt(series: dict[str, Any], ep: dict[str, Any]) -> str:
     """组装单期成稿提示词：连载结构 + 副业规则 + 素材 + 输出格式。
 
@@ -355,7 +446,10 @@ def _wrap_episode_body(
 
 
 def generate_episode(
-    episode_no: int | None = None, demo: bool = False, force: bool = False
+    episode_no: int | None = None,
+    demo: bool = False,
+    force: bool = False,
+    notify: Any = None,
 ) -> dict[str, Any]:
     """生成系列内某一期（或下一期），入审核队列并标记完成。
 
@@ -365,6 +459,7 @@ def generate_episode(
 
     force=False（每日自动任务）：只在发布日产出，其他日跳过；
     force=True（审核页手动）：随时可写，不受发布日限制。
+    notify：可选进度回调，接收一句中文阶段说明，供审核页显示"正在干嘛"。
 
     返回 {"ok": bool, "article": dict|None, "error": str, "episode_no": int,
           "skipped": bool}
@@ -414,7 +509,16 @@ def generate_episode(
 
     no = int(ep.get("no", 1))
 
+    def _say(message: str) -> None:
+        """更新审核页进度文案（回调可选，失败不影响生成）。"""
+        if notify:
+            try:
+                notify(message)
+            except Exception:  # noqa: BLE001 - 进度反馈不能打断写稿
+                pass
+
     # 1. 联网搜本期素材（工具名 + 角度），复用话题搜索的相关性过滤
+    _say(f"正在联网搜第 {no} 期素材")
     query = f"{ep.get('topic', '')} {ep.get('angle', '')}"
     researched = topic_research.research(query)
     if researched["ok"]:
@@ -429,6 +533,7 @@ def generate_episode(
     print(f"[series] 第 {no} 期「{ep['topic']}」搜到 {material_count} 条素材", flush=True)
 
     # 2. 组装连载提示词 → 复用 make_article 覆盖通道
+    _say(f"素材 {material_count} 条，AI 正在写第 {no} 期正文（约 1-3 分钟）")
     prompt = _episode_prompt(series, ep)
     try:
         article = make_article(
@@ -451,6 +556,7 @@ def generate_episode(
             "episode_no": no,
         }
 
+    _say(f"第 {no} 期初稿完成，正在整理排版并入队")
     # 3. 代码强制加前情回顾 / 下期预告（模型那版不可靠，见函数注释）
     article["body"] = _wrap_episode_body(article.get("body", ""), series, ep)
 
@@ -466,15 +572,9 @@ def generate_episode(
     queue, _ = cleanup_queue(queue)
     save_queue(queue)
 
-    # 5.5 每篇强制配贴图文案（和 pipeline.run 保持一致，见 2026-11-30 复盘）
-    if getattr(config, "AUTO_STICKER_COPY", True):
-        try:
-            from core import sticker_copy
-            sticker_copy.generate_copy(article)
-        except Exception as exc:  # noqa: BLE001 - 贴图失败不影响成稿
-            print(f"[series] 贴图文案生成失败（不影响成稿）：{exc}", flush=True)
-
-    # 6. 标记本期完成（清理临时素材字段，别写进 JSON）
+    # 6. 先标记本期完成并落盘（清理临时素材字段，别写进 JSON）。
+    # 2026-12-29：原来先等贴图文案（还要调一次模型，可能几十秒）才标完成，
+    # 稿子其实早已入队，面板却一直显示"正在写"，用户以为卡死。改成先标完成。
     ep.pop("_material", None)
     ep.pop("_url", None)
     ep["status"] = "done"
@@ -482,6 +582,16 @@ def generate_episode(
     ep["title"] = article.get("title", "")
     ep["generated_at"] = datetime.now().isoformat(timespec="seconds")
     save_plan(plan)
+
+    # 6.5 每篇强制配贴图文案（和 pipeline.run 保持一致，见 2026-11-30 复盘）。
+    # 属于锦上添花，失败或超时都不影响成稿已入队、本期已标完成。
+    if getattr(config, "AUTO_STICKER_COPY", True):
+        _say(f"第 {no} 期已入待审核，正在补贴图文案")
+        try:
+            from core import sticker_copy
+            sticker_copy.generate_copy(article)
+        except Exception as exc:  # noqa: BLE001 - 贴图失败不影响成稿
+            print(f"[series] 贴图文案生成失败（不影响成稿）：{exc}", flush=True)
 
     print(f"[series] 第 {no} 期成稿「{article.get('title','')}」({article['id']})", flush=True)
     return {"ok": True, "article": article, "error": "", "episode_no": no}

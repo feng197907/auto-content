@@ -93,9 +93,12 @@
     .ep-angle { color:var(--muted); font-size:12px; }
     .ep-hook { color:#7c5fbf; font-size:12px; margin-top:2px; }
     .ep-link { color:var(--primary); font-size:12px; text-decoration:none; }
-    .series-acts { display:flex; gap:8px; flex-wrap:wrap; }
+    .series-acts { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     .series-acts input { flex:1; min-width:150px; padding:9px 10px; border:1px solid var(--line);
              border-radius:8px; font-size:16px; background:#fff; min-height:42px; }
+    .series-extend-n { display:inline-flex; align-items:center; gap:4px; font-size:13px; color:var(--muted); }
+    .series-extend-n input { flex:none; width:54px; min-width:0; text-align:center;
+             padding:8px 4px; min-height:42px; }
     .series-status { font-size:13px; color:var(--muted); padding-top:8px; line-height:1.6; }
     .series-status .ok { color:var(--ok); }
     .series-status .err { color:var(--danger); }
@@ -721,7 +724,9 @@
             {% elif ep.status == 'pending' %}
               <div class="ep-acts">
                 <button class="ep-write" onclick="writeEpisode({{ ep.no }})">写这期</button>
-                <button class="ep-edit" onclick="editEpisode({{ ep.no }})">改大纲</button>
+                <button class="ep-edit" onclick="editEpisode({{ ep.no }}, this)"
+                        data-topic="{{ ep.topic }}" data-angle="{{ ep.angle }}"
+                        data-hook="{{ ep.hook }}">改大纲</button>
               </div>
             {% endif %}
           </span>
@@ -730,6 +735,10 @@
       </ul>
       <div class="series-acts">
         <button class="primary" id="seriesNextBtn" onclick="genSeriesNext()" title="手动写稿不受发布日限制，随时可写">写下一期</button>
+        <button class="ghost" id="seriesExtendBtn" onclick="genSeriesExtend()" title="让 AI 顺着已有大纲和上一期钩子，继续排后续几期">生成后续大纲</button>
+        <label class="series-extend-n">续
+          <input type="number" id="seriesExtendCount" min="1" max="10" value="{{ series_extend_count }}" aria-label="续写期数"> 期
+        </label>
         <button class="ghost" onclick="archiveSeries()">归档系列</button>
       </div>
       {% else %}
@@ -1353,16 +1362,25 @@ async function pollSeries() {
     const st = await readJson(res);
     const task = st.task || {};
     if (task.running) {
-      showSeriesStatus('⏳ ' + (task.stage || '处理中') +
-        (task.episode_no ? '（第 ' + task.episode_no + ' 期）' : ''));
+      const secs = Math.max(0, Math.round(task.elapsed || 0));
+      const spent = secs >= 60 ? (Math.floor(secs / 60) + ' 分 ' + (secs % 60) + ' 秒') : (secs + ' 秒');
+      let html = '⏳ ' + (task.stage || '处理中') +
+        (task.episode_no ? '（第 ' + task.episode_no + ' 期）' : '') +
+        ' · 已耗时 ' + spent;
+      if (task.action === 'next' && secs >= 180) {
+        html += '<br><span style="color:var(--muted)">模型响应慢或触发重写时会久一点；稿子入队后面板会自动刷新，不用重复点</span>';
+      }
+      showSeriesStatus(html);
       setTimeout(pollSeries, 2500);
       return;
     }
     seriesPolling = false;
     const planBtn = document.getElementById('seriesPlanBtn');
     const nextBtn = document.getElementById('seriesNextBtn');
+    const extendBtn = document.getElementById('seriesExtendBtn');
     if (planBtn) planBtn.disabled = false;
     if (nextBtn) nextBtn.disabled = false;
+    if (extendBtn) { extendBtn.disabled = false; extendBtn.textContent = '生成后续大纲'; }
     if (task.error) {
       showSeriesStatus('<span class="err">✗ ' + task.error + '</span>');
       toast('系列操作失败：' + task.error);
@@ -1415,6 +1433,29 @@ async function genSeriesNext() {
     }
   } catch (e) {
     btn.disabled = false; btn.textContent = '写下一期';
+    showSeriesStatus('<span class="err">✗ 提交失败：' + e + '</span>');
+  }
+}
+// 手动生成后续几期大纲：顺着已有大纲和上一期钩子继续排期，追加到系列末尾。
+async function genSeriesExtend() {
+  if (seriesPolling) { toast('已有系列操作在进行中'); return; }
+  const countEl = document.getElementById('seriesExtendCount');
+  const count = parseInt((countEl ? countEl.value : '3') || '3', 10);
+  if (!count || count < 1 || count > 10) { toast('续写期数请填 1-10'); return; }
+  const btn = document.getElementById('seriesExtendBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '规划中…'; }
+  showSeriesStatus('⏳ 正在让 AI 续写后续 ' + count + ' 期大纲（约十几秒）…');
+  try {
+    const r = await api('/series/extend', {count: count});
+    if (r.ok && r.started) {
+      seriesPolling = true;
+      setTimeout(pollSeries, 1500);
+    } else {
+      if (btn) { btn.disabled = false; btn.textContent = '生成后续大纲'; }
+      showSeriesStatus('<span class="err">✗ ' + (r.error || '提交失败') + '</span>');
+    }
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '生成后续大纲'; }
     showSeriesStatus('<span class="err">✗ 提交失败：' + e + '</span>');
   }
 }
@@ -1485,12 +1526,13 @@ async function archiveSeries() {
     else { toast(r.error || '归档失败'); }
   } catch (e) { toast('归档失败：' + e); }
 }
-async function editEpisode(no) {
-  const topic = prompt('第 ' + no + ' 期的主题（工具名/路子）：');
+async function editEpisode(no, btn) {
+  const d = (btn && btn.dataset) || {};
+  const topic = prompt('第 ' + no + ' 期的主题（工具名/路子）：', d.topic || '');
   if (topic === null) return;
-  const angle = prompt('本期角度（如：能干什么/要花多少钱/新手能否上手）：');
+  const angle = prompt('本期角度（如：能干什么/要花多少钱/新手能否上手）：', d.angle || '');
   if (angle === null) return;
-  const hook = prompt('下期钩子（一句话吊起好奇）：');
+  const hook = prompt('下期钩子（一句话吊起好奇）：', d.hook || '');
   if (hook === null) return;
   try {
     const r = await api('/series/episode/edit', {no: no, topic: topic, angle: angle, hook: hook});

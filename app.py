@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -273,6 +274,7 @@ def index() -> str:
         sticker_enabled=getattr(config, "USE_STICKER_COPY", True),
         series_enabled=getattr(config, "USE_SERIES", True),
         series=series_mod.progress(),
+        series_extend_count=getattr(config, "SERIES_EXTEND_COUNT", 3),
         toutiao_enabled=getattr(config, "TOUTIAO_ENABLED", True),
         toutiao_ready=toutiao_publish.playwright_ready(),
         toutiao_logged_in=toutiao_publish.configured(),
@@ -507,7 +509,14 @@ def topic_status() -> Any:
 # 状态独立字典，和批量生成/话题投稿互不覆盖。
 series_state: dict[str, Any] = {
     "running": False, "action": "", "error": "", "stage": "", "episode_no": 0,
+    "started_at": 0.0, "heartbeat": 0.0,
 }
+
+
+def _series_set_stage(message: str) -> None:
+    """更新系列任务阶段文案和心跳时间（前端据此显示已耗时）。"""
+    series_state["stage"] = message
+    series_state["heartbeat"] = time.time()
 
 
 def _series_plan_worker(theme: str, total: int) -> None:
@@ -516,21 +525,50 @@ def _series_plan_worker(theme: str, total: int) -> None:
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
+    now = time.time()
     series_state.update({
         "running": True, "action": "plan", "error": "", "stage": "正在规划大纲",
-        "episode_no": 0,
+        "episode_no": 0, "started_at": now, "heartbeat": now,
     })
     try:
         r = series_mod.plan_series(theme, total)
         if r["ok"]:
-            series_state["stage"] = f"已规划 {len(r['series']['episodes'])} 期，可开始生成"
+            _series_set_stage(f"已规划 {len(r['series']['episodes'])} 期，可开始生成")
         else:
             series_state["error"] = r["error"]
-            series_state["stage"] = "规划失败"
+            _series_set_stage("规划失败")
     except Exception as exc:  # noqa: BLE001
         series_state["error"] = f"{type(exc).__name__}: {exc}"
-        series_state["stage"] = "出错了"
+        _series_set_stage("出错了")
         print(f"[series] 规划异常: {exc}", flush=True)
+    finally:
+        series_state["running"] = False
+        generate_lock.release()
+
+
+def _series_extend_worker(count: int) -> None:
+    """后台线程：为当前系列续写后续几期大纲。"""
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
+    now = time.time()
+    series_state.update({
+        "running": True, "action": "extend", "error": "",
+        "stage": f"正在规划后续 {count} 期大纲", "episode_no": 0,
+        "started_at": now, "heartbeat": now,
+    })
+    try:
+        r = series_mod.extend_series(count)
+        if r["ok"]:
+            _series_set_stage(f"已新增 {r['appended']} 期大纲，可继续写稿")
+        else:
+            series_state["error"] = r["error"]
+            _series_set_stage("续写失败")
+    except Exception as exc:  # noqa: BLE001
+        series_state["error"] = f"{type(exc).__name__}: {exc}"
+        _series_set_stage("出错了")
+        print(f"[series] 续写大纲异常: {exc}", flush=True)
     finally:
         series_state["running"] = False
         generate_lock.release()
@@ -543,24 +581,27 @@ def _series_next_worker(episode_no: int | None = None) -> None:
     except (AttributeError, ValueError):
         pass
     label = f"第 {episode_no} 期" if episode_no else "下一期"
+    now = time.time()
     series_state.update({
-        "running": True, "action": "next", "error": "", "stage": f"正在搜素材写{label}",
-        "episode_no": 0,
+        "running": True, "action": "next", "error": "",
+        "stage": f"正在搜素材写{label}", "episode_no": 0,
+        "started_at": now, "heartbeat": now,
     })
     try:
         # 手动点「写下一期 / 写这期」不受周二/周四自动发布日限制
         r = series_mod.generate_episode(
-            episode_no=episode_no, demo=not bool(config.AI_API_KEY), force=True
+            episode_no=episode_no, demo=not bool(config.AI_API_KEY), force=True,
+            notify=_series_set_stage,
         )
         if r["ok"]:
             series_state["episode_no"] = r["episode_no"]
-            series_state["stage"] = f"第 {r['episode_no']} 期已成稿，已进待审核"
+            _series_set_stage(f"第 {r['episode_no']} 期已成稿，已进待审核")
         else:
             series_state["error"] = r["error"]
-            series_state["stage"] = "生成失败"
+            _series_set_stage("生成失败")
     except Exception as exc:  # noqa: BLE001
         series_state["error"] = f"{type(exc).__name__}: {exc}"
-        series_state["stage"] = "出错了"
+        _series_set_stage("出错了")
         print(f"[series] 成稿异常: {exc}", flush=True)
     finally:
         series_state["running"] = False
@@ -611,11 +652,33 @@ def series_next() -> Any:
     return jsonify({"ok": True, "started": True, "no": episode_no})
 
 
+@app.route("/series/extend", methods=["POST"])
+def series_extend() -> Any:
+    """手动为当前系列续写后续几期大纲。异步，前端轮询 /series/status。"""
+    if not getattr(config, "USE_SERIES", True):
+        return jsonify({"ok": False, "error": "系列功能已关闭"}), 400
+    data = request.get_json(silent=True) or {}
+    try:
+        count = int(data.get("count", getattr(config, "SERIES_EXTEND_COUNT", 3)))
+    except (TypeError, ValueError):
+        count = getattr(config, "SERIES_EXTEND_COUNT", 3)
+    count = max(1, min(10, count))
+    if not generate_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "正在生成中，请稍候"}), 409
+    threading.Thread(
+        target=_series_extend_worker, args=(count,), daemon=True
+    ).start()
+    return jsonify({"ok": True, "started": True, "count": count})
+
+
 @app.route("/series/status")
 def series_status() -> Any:
     """系列操作进度 + 当前系列进度。"""
+    task = dict(series_state)
+    if task.get("running") and task.get("started_at"):
+        task["elapsed"] = round(max(0.0, time.time() - task["started_at"]), 1)
     return jsonify({
-        "task": dict(series_state),
+        "task": task,
         "progress": series_mod.progress(),
     })
 
