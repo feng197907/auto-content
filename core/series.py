@@ -209,7 +209,7 @@ def plan_series(
 
     series = {
         "id": "s_" + uuid.uuid4().hex[:8],
-        "title": f"我扒了{len(episodes)}个AI副业工具",
+        "title": SERIES_DEFAULT_TITLE,
         "theme": theme,
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "episodes": [
@@ -241,17 +241,20 @@ def _norm_topic(text: str) -> str:
     return re.sub(r"[\s，,。.、：:（）()「」『』\[\]\"'“”‘’!！?？]", "", str(text or "")).lower()
 
 
-def series_display_title(series: dict[str, Any]) -> str:
-    """系列展示名：把「我扒了N个…」里的 N 对齐当前总期数。
+SERIES_DEFAULT_TITLE = "AI副业工具测评"
 
-    2026-12-29：系列原本 10 期，续写到 16 期后，正文开头仍写
-    「我扒了10个AI副业工具 第 10/16 期」，数字自相矛盾。这里按实际期数
-    动态改正；以后继续续写也不会再过期。
+
+def series_display_title(series: dict[str, Any]) -> str:
+    """系列展示名：固定名字，不带期数，续写多少期都不会过期。
+
+    2026-12-29：最早自动起的标题是「我扒了10个AI副业工具」，续写到 16 期后
+    变成「我扒了10个AI副业工具 第 10/16 期」，数字打架；就算改成按总期数
+    动态更新，每续一次标题又变一次，已发过的文章却还是旧数字。干脆统一用
+    不带数字的固定系列名「AI副业工具测评」；用户自己改过的自定义标题原样保留。
     """
-    title = str(series.get("title") or "").strip() or "我扒了AI副业工具"
-    total = len(series.get("episodes") or [])
-    if total:
-        title = re.sub(r"^我扒了\s*\d+\s*个", f"我扒了{total}个", title)
+    title = str(series.get("title") or "").strip()
+    if not title or re.match(r"^我扒了\s*\d+\s*个", title):
+        return SERIES_DEFAULT_TITLE
     return title
 
 
@@ -358,7 +361,7 @@ def extend_series(count: int | None = None, notify: Any = None) -> dict[str, Any
         last_ep["hook"] = f"下期扒{first_new.get('topic', '')}，先把最容易踩的坑摊开"
 
     series["episodes"] = episodes
-    # 续写后总期数变了：把标题里的「我扒了N个」同步成最新总期数，
+    # 续写后总期数变了：把旧标题里「我扒了N个…」迁成固定系列名，
     # 并刷新队列里还未发布的连载稿开头/结尾（"第X/旧总数期"会过期）。
     series["title"] = series_display_title(series)
     plan["current"] = series
@@ -737,6 +740,12 @@ def refresh_pending_articles() -> int:
     series = plan.get("current")
     if not series or not series.get("episodes"):
         return 0
+    # 顺手把旧计划里「我扒了N个AI副业工具」这种带数字的标题迁成固定系列名
+    shown_title = series_display_title(series)
+    if series.get("title") != shown_title:
+        series["title"] = shown_title
+        plan["current"] = series
+        save_plan(plan)
     series_id = series.get("id")
     queue = load_queue()
     changed = 0
