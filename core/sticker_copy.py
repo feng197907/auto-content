@@ -38,17 +38,23 @@ def _plain(text: Any, limit: int) -> str:
     return value[:limit]
 
 
+def _max_title_chars() -> int:
+    """贴图标题（第一行金句）的字数上限，含标点。"""
+    return int(getattr(config, "STICKER_QUOTE_MAX_CHARS", 20))
+
+
 def _clean_quote(text: str) -> str:
-    """清洗金句：去前缀/引号，太长就截到最后一个逗号。"""
-    # 注意：末尾的问号/问号要保留——新规则允许设问式钩子（"…谁最先慌？"），
+    """清洗金句：去前缀/引号，超过上限就截到最后一个逗号（硬上限兜底）。"""
+    # 注意：末尾的问号要保留——新规则允许设问式钩子（"…谁最先慌？"），
     # strip 掉就把悬念磨平了。只清引号和句号类标点，不清 ?/？。
+    limit = _max_title_chars()
     quote = _plain(text, 200).strip("\"'“”‘’「」『』《》.!！")
     quote = re.sub(r"^(金句|配文|标题|一句话)\s*[:：]?\s*", "", quote)
-    if len(quote) > 34:
-        clipped = quote[:34]
+    if len(quote) > limit:
+        clipped = quote[:limit]
         for separator in ("，", "；", "、", "。"):
             position = clipped.rfind(separator)
-            if position >= 12:
+            if position >= 8:
                 clipped = clipped[:position]
                 break
         quote = clipped.strip("，。；、： ")
@@ -84,6 +90,17 @@ def _has_topic_anchor(quote: str, article: dict[str, Any]) -> bool:
     return any(word in quote for word in words)
 
 
+def _quote_line_plain(raw: str) -> str:
+    """从模型三行输出里取金句原文（只去前缀/引号，不截断，供字数校验）。"""
+    for line in (raw or "").strip().splitlines():
+        line = line.strip()
+        if line.startswith("金句"):
+            value = line.split("：", 1)[-1] if "：" in line else line
+            value = value.strip("\"'“”‘’「」『』《》.!！")
+            return re.sub(r"^(金句|配文|标题|一句话)\s*[:：]?\s*", "", value).strip()
+    return ""
+
+
 def _compose_ai(article: dict[str, Any]) -> dict[str, str] | None:
     """让文本模型提炼金句/配文/标签；任一步不可用返回 None 走降级。"""
     try:
@@ -112,23 +129,34 @@ def _compose_ai(article: dict[str, Any]) -> dict[str, str] | None:
         return None
 
     meta = _parse_three_lines(raw)
-    # 主题锚点兜底：提示词写了"第一硬约束"，但模型偶尔还是藏主体。
-    # 光看金句认不出在讲啥（跟标题/摘要零实词重合），追加指令重写一次；
-    # 重写还不行就返回 None 走降级——降级金句取正文加粗句/标题，天然带主体。
-    if meta and not _has_topic_anchor(meta["quote"], article):
-        print(f"[sticker_copy] 金句脱离原文主题，重写一次：{meta['quote']}")
+    # 主题锚点 + 字数兜底：提示词写了硬约束，但模型偶尔藏主体或写超长。
+    # 任一项不合格就追加指令重写一次；仍不行返回 None 走降级——
+    # 降级金句取正文加粗句/标题并按硬上限压短，保证贴图标题永远 ≤20 字。
+    limit = _max_title_chars()
+    raw_quote = _quote_line_plain(raw)
+    reason = ""
+    if len(raw_quote) > limit:
+        reason = f"金句 {len(raw_quote)} 字，超过贴图标题 {limit} 字上限"
+    elif meta and not _has_topic_anchor(meta["quote"], article):
+        reason = "金句脱离原文主题"
+    if reason:
+        print(f"[sticker_copy] {reason}，重写一次：{raw_quote}")
         fix_prompt = (
             prompt
-            + "\n\n【重写】你上一版的金句没有带出这篇文章的主体，"
-            + "光看它看不出讲的是机器人/副业/哪个产品。请务必在金句里写进原文的具体名词，"
-            + "保留悬念但不要藏主体，其余按原格式三行输出。"
+            + f"\n\n【重写】{reason}。请把金句压到 {limit} 字以内（含标点），"
+            + "同时写进原文的具体名词，保留悬念但不要藏主体，其余按原格式三行输出。"
         )
         raw2 = call_ai(fix_prompt)
         meta2 = _parse_three_lines(raw2) if raw2 else None
-        if meta2 and _has_topic_anchor(meta2["quote"], article):
+        bad2 = ""
+        if len(_quote_line_plain(raw2 or "")) > limit:
+            bad2 = f"仍超过 {limit} 字"
+        elif meta2 and not _has_topic_anchor(meta2["quote"], article):
+            bad2 = "仍无主题锚点"
+        if meta2 and not bad2:
             meta = meta2
         else:
-            print("[sticker_copy] 重写后仍无主题锚点，改用正文加粗句降级")
+            print(f"[sticker_copy] 重写后{bad2 or '格式不对'}，改用正文加粗句降级")
             return None
     if not meta:
         return None
@@ -141,12 +169,21 @@ def _parse_three_lines(raw: str) -> dict[str, str] | None:
     for line in raw.strip().splitlines():
         line = line.strip()
         if line.startswith("金句"):
-            quote = _clean_quote(line.split("：", 1)[-1] if "：" in line else line)
+            raw_quote = line.split("：", 1)[-1] if "：" in line else line
+            # 先按原文字数判：超上限直接判不合格，让模型重写，不靠静默截断
+            rough = raw_quote.strip("\"'“”‘’「」『』《》.!！")
+            rough = re.sub(r"^(金句|配文|标题|一句话)\s*[:：]?\s*", "", rough)
+            if len(rough) > _max_title_chars():
+                return None
+            quote = _clean_quote(raw_quote)
         elif line.startswith("配文"):
             caption = line.split("：", 1)[-1].strip()
         elif line.startswith("标签"):
             tags = line.split("：", 1)[-1].strip()
-    if not quote or len(quote) < 10:
+    # 贴图标题硬上限：按原文判，超长直接判不合格，交给 _compose_ai 重写一次再降级，
+    # 不能靠静默截断把句子横砍成半截。
+    limit = _max_title_chars()
+    if not quote or len(quote) < 10 or len(_quote_line_plain(raw)) > limit:
         return None
     # 配文新规则要求 150-260 字（类比+事件+判断标准+关我什么事+互动提问），
     # 旧的 120 字上限会把互动收尾那句切掉，放宽到 300 留余量。
@@ -162,10 +199,11 @@ def _compose_fallback(article: dict[str, Any]) -> dict[str, str]:
         bold_sentences = re.findall(r"<b[^>]*>(.*?)</b>", body, re.S)
     if not bold_sentences:
         bold_sentences = re.findall(r"\*\*(.+?)\*\*", body)
-    title = _plain(article.get("title"), 60)
+    title = _plain(article.get("title"), _max_title_chars())
     quote = _clean_quote(bold_sentences[0]) if bold_sentences else ""
     if len(quote) < 8:
         quote = title or "把复杂的事说清楚，本身就是一种能力。"
+    quote = _clean_quote(quote)[:_max_title_chars()]
     caption = _plain(article.get("desc"), 100)
     tags = (
         "#AI副业 #副业避坑"
@@ -185,13 +223,24 @@ def format_copy(meta: dict[str, str]) -> str:
 
 
 def load_copy(article_id: str) -> dict[str, str] | None:
-    """读已生成的文案；没有或损坏返回 None。"""
+    """读已生成的文案；没有或损坏返回 None。
+
+    旧文案的标题可能超过现在 20 字的上限：读取时顺手压短并落盘，
+    不用等用户逐篇点「换一条」，历史贴图标题也立即合规。
+    """
     path = COPY_DIR / f"{str(article_id).strip()}.json"
     if not path.exists():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if data.get("quote") else None
+        if not data.get("quote"):
+            return None
+        limit = _max_title_chars()
+        if len(str(data["quote"])) > limit:
+            data["quote"] = _clean_quote(str(data["quote"]))
+            data["text"] = format_copy(data)
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return data
     except Exception:  # noqa: BLE001 - 坏文件当没生成过
         return None
 
@@ -210,6 +259,8 @@ def generate_copy(article: dict[str, Any], force: bool = False) -> dict[str, str
             return existing
 
     meta = _compose_ai(article) or _compose_fallback(article)
+    # 最后一道兜底：任何路径产出的贴图标题都必须 ≤20 字（含标点）
+    meta["quote"] = _clean_quote(meta.get("quote", ""))[:_max_title_chars()]
     meta["text"] = format_copy(meta)
     COPY_DIR.mkdir(parents=True, exist_ok=True)
     (COPY_DIR / f"{article_id}.json").write_text(
